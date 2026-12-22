@@ -42,6 +42,9 @@ signed credential.
   malformed.
 - **Unauthorized: 401.** Any other verification failure (for example an invalid
   signature or an origin mismatch).
+- **Conflict: 409.** The credential identifier is already registered. This
+  answer tells a caller whether an identifier is registered, which is acceptable
+  because identifiers are high-entropy and not secret.
 - **Server error: 500.** The store or a hook failed.
 
 ## Add passkey
@@ -69,6 +72,7 @@ the signed credential.
   expired, or malformed.
 - **Unauthorized: 401.** No signed-in user, a challenge not bound to the
   signed-in user, or any other verification failure.
+- **Conflict: 409.** The credential identifier is already registered.
 - **Server error: 500.** The store or a hook failed.
 
 ## Authentication
@@ -109,4 +113,5 @@ The finish phases map outcomes to status codes consistently:
 | No passkeys registered, on authentication begin                                               | 404    |
 | Not signed in, on a session-gated endpoint                                                    | 401    |
 | Any other verification failure                                                                | 401    |
+| Credential identifier already registered, on a registration finish                            | 409    |
 | Store or hook failure, or other unexpected failure, in any phase                              | 500    |

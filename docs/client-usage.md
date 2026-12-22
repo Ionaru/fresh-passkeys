@@ -181,8 +181,8 @@ so:
 - Only show the button when the user is signed in.
 - The server gates both phases on `getSessionUserId`; an unauthenticated call
   returns 401 and the client throws.
-- The plugin automatically excludes the user's existing credentials, so the same
-  authenticator can't be enrolled twice.
+- The exclude list asks the authenticator not to enroll a credential the user
+  already has, and the server refuses a known credential ID with 409.
 
 ## Secure-context reminder
 

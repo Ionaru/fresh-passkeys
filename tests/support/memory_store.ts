@@ -14,6 +14,8 @@ export class MemoryStore implements PasskeyStore {
   readonly passkeys: Map<string, StoredPasskey> = new Map();
   readonly setCounterCalls: Array<{ credentialId: string; counter: number }> =
     [];
+  readonly createPasskeyCalls: StoredPasskey[] = [];
+  readonly findPasskeyCalls: string[] = [];
 
   saveChallenge(challengeId: string, entry: ChallengeEntry): void {
     this.challenges.set(challengeId, entry);
@@ -29,6 +31,7 @@ export class MemoryStore implements PasskeyStore {
   }
 
   findPasskey(credentialId: string): StoredPasskey | null {
+    this.findPasskeyCalls.push(credentialId);
     return this.passkeys.get(credentialId) ?? null;
   }
 
@@ -36,7 +39,12 @@ export class MemoryStore implements PasskeyStore {
     return [...this.passkeys.values()].filter((p) => p.userId === userId);
   }
 
+  /**
+   * Overwrites on purpose, unlike a conforming store, so that only the plugin's
+   * own check can protect an existing row.
+   */
   createPasskey(passkey: StoredPasskey): void {
+    this.createPasskeyCalls.push(passkey);
     this.passkeys.set(passkey.credentialId, passkey);
   }
 
@@ -58,6 +66,31 @@ export class MemoryStore implements PasskeyStore {
   readonly usernames: Map<string, string> = new Map();
 }
 
+/**
+ * Store that loses a write race: the ID is free on the first lookup,
+ * `createPasskey` throws `writeError`, and `laterLookup` answers from then on.
+ */
+export class RacingStore extends MemoryStore {
+  readonly writeError: Error;
+  readonly laterLookup: () => StoredPasskey | null;
+
+  constructor(writeError: Error, laterLookup: () => StoredPasskey | null) {
+    super();
+    this.writeError = writeError;
+    this.laterLookup = laterLookup;
+  }
+
+  override findPasskey(credentialId: string): StoredPasskey | null {
+    this.findPasskeyCalls.push(credentialId);
+    return this.findPasskeyCalls.length === 1 ? null : this.laterLookup();
+  }
+
+  override createPasskey(passkey: StoredPasskey): void {
+    this.createPasskeyCalls.push(passkey);
+    throw this.writeError;
+  }
+}
+
 /** Which PasskeyStore method a FailingStore should throw from. */
 export type FailingMethod = keyof PasskeyStore;
 
@@ -68,7 +101,7 @@ export type FailingMethod = keyof PasskeyStore;
 export function failingStore(
   method: FailingMethod,
   error: Error = new Error("store boom"),
-): PasskeyStore {
+): PasskeyStore & Pick<MemoryStore, "createPasskeyCalls"> {
   const base = new MemoryStore();
   return new Proxy(base, {
     get(target, prop, receiver) {

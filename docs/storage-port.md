@@ -19,16 +19,16 @@ import type {
 Every method may be **sync or async**: the plugin `await`s all of them, so
 returning a value or a `Promise` of it both work.
 
-| Method                              | Returns                  | Contract                                                                                                         |
-| ----------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| `saveChallenge(challengeId, entry)` | `void`                   | Store a challenge record keyed by `challengeId`. Called at the start of every ceremony.                          |
-| `takeChallenge(challengeId)`        | `ChallengeEntry \| null` | **Read-and-delete, single use.** Return the entry once, then forget it. Return `null` if missing **or expired**. |
-| `findPasskey(credentialId)`         | `StoredPasskey \| null`  | Look up one credential by id. `null` if none. Used to load the public key + counter for login/add-passkey.       |
-| `listPasskeys(userId)`              | `StoredPasskey[]`        | All credentials owned by a user. Used to build the exclude list during add-passkey (prevents duplicate enroll).  |
-| `createPasskey(passkey)`            | `void`                   | Persist a newly verified credential. Called by the add-passkey ceremony, and by **you** inside `onRegistered`.   |
-| `setCounter(credentialId, counter)` | `void`                   | Overwrite the stored signature counter after a successful login.                                                 |
-| `hasAnyPasskeys()`                  | `boolean`                | Whether _any_ credential exists anywhere. Lets login distinguish "nothing registered yet" (404) from a failure.  |
-| `findUsername(userId)`              | `string \| null`         | The username for a user, or `null`. Used to label the credential during add-passkey.                             |
+| Method                              | Returns                  | Contract                                                                                                                                             |
+| ----------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `saveChallenge(challengeId, entry)` | `void`                   | Store a challenge record keyed by `challengeId`. Called at the start of every ceremony.                                                              |
+| `takeChallenge(challengeId)`        | `ChallengeEntry \| null` | **Read-and-delete, single use.** Return the entry once, then forget it. Return `null` if missing **or expired**.                                     |
+| `findPasskey(credentialId)`         | `StoredPasskey \| null`  | Look up one credential by its exact, case-sensitive id, strongly consistent. `null` if none. Used by login and to refuse a taken id at registration. |
+| `listPasskeys(userId)`              | `StoredPasskey[]`        | All credentials owned by a user. Used to build the add-passkey exclude list, which is only a hint to the authenticator.                              |
+| `createPasskey(passkey)`            | `void`                   | Persist a new credential. **Throw, never overwrite**, if the id exists. Called by add-passkey, and by **you** inside `onRegistered`.                 |
+| `setCounter(credentialId, counter)` | `void`                   | Overwrite the stored signature counter after a successful login.                                                                                     |
+| `hasAnyPasskeys()`                  | `boolean`                | Whether _any_ credential exists anywhere. Lets login distinguish "nothing registered yet" (404) from a failure.                                      |
+| `findUsername(userId)`              | `string \| null`         | The username for a user, or `null`. Used to label the credential during add-passkey.                                                                 |
 
 ### The single-use + expiry rule (important)
 
@@ -118,6 +118,9 @@ export class MemoryStore implements PasskeyStore {
   }
 
   createPasskey(passkey: StoredPasskey): void {
+    if (this.passkeys.has(passkey.credentialId)) {
+      throw new Error("Duplicate credential ID");
+    }
     this.passkeys.set(passkey.credentialId, passkey);
   }
 
@@ -182,7 +185,8 @@ export class KvStore implements PasskeyStore {
     if (found.value === null) return null;
     // Atomic delete keyed on the version we read, so a concurrent finish can't
     // consume the same challenge twice.
-    await this.kv.atomic().check(found).delete(key).commit();
+    const deleted = await this.kv.atomic().check(found).delete(key).commit();
+    if (!deleted.ok) return null;
     if (found.value.expiresAt < Date.now()) return null;
     return found.value;
   }
@@ -201,19 +205,23 @@ export class KvStore implements PasskeyStore {
         "passkey",
         credentialId,
       ]);
-      if (passkey.value) out.push(passkey.value);
+      if (passkey.value?.userId === userId) out.push(passkey.value);
     }
     return out;
   }
 
   async createPasskey(passkey: StoredPasskey): Promise<void> {
-    await this.kv.atomic()
-      .set(["passkey", passkey.credentialId], passkey)
+    const passkeyKey = ["passkey", passkey.credentialId];
+    const result = await this.kv.atomic()
+      .check({ key: passkeyKey, versionstamp: null }) // never overwrite
+      .set(passkeyKey, passkey)
       .set(
         ["passkey_by_user", passkey.userId, passkey.credentialId],
         passkey.credentialId,
       )
       .commit();
+    // A failed check does not throw by itself.
+    if (!result.ok) throw new Error("Duplicate credential ID");
   }
 
   async setCounter(credentialId: string, counter: number): Promise<void> {
@@ -284,7 +292,7 @@ export const challenges = pgTable("challenges", {
 
 export const usernames = pgTable("usernames", {
   userId: text("user_id").primaryKey(),
-  username: text("username").notNull(),
+  username: text("username").notNull().unique(),
 });
 ```
 
@@ -382,6 +390,10 @@ export class DrizzleStore implements PasskeyStore {
 }
 ```
 
+> The primary key on `credentialId` is what enforces uniqueness, so do not use
+> `onConflictDoUpdate` in `createPasskey`. On MySQL, give that column a
+> case-sensitive (binary) collation.
+
 > `select()` returns rows shaped exactly like `StoredPasskey` because the column
 > types line up (`counter` as a JS `number` via `mode: "number"`, `transports`
 > as `string | null`). If you fold passkeys into a wider table, map the columns
@@ -390,6 +402,7 @@ export class DrizzleStore implements PasskeyStore {
 ## Checklist for any store
 
 - [ ] `takeChallenge` deletes on read **and** returns `null` past `expiresAt`.
+- [ ] `createPasskey` refuses an existing `credentialId`.
 - [ ] `createPasskey` and `listPasskeys` agree on how a user's credentials are
       indexed.
 - [ ] `setCounter` persists: replay protection depends on it advancing.

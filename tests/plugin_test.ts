@@ -4,6 +4,7 @@ import {
   assertStrictEquals,
   assertStringIncludes,
 } from "@std/assert";
+import { encodeBase64Url } from "@std/encoding/base64url";
 import { stub } from "@std/testing/mock";
 import { App, HttpError } from "fresh";
 
@@ -14,8 +15,13 @@ import type {
   PasskeyConfig,
   PasskeyStore,
   StoredPasskey,
+  VerifiedRegistration,
 } from "../src/server/types.ts";
-import { failingStore, MemoryStore } from "./support/memory_store.ts";
+import {
+  failingStore,
+  MemoryStore,
+  RacingStore,
+} from "./support/memory_store.ts";
 import { must } from "./support/must.ts";
 import { credentialResponse } from "./support/fixtures.ts";
 import { resetServerMock, serverMock } from "./mocks/simplewebauthn_server.ts";
@@ -195,7 +201,7 @@ Deno.test("POST /register: username mismatch -> 400", async () => {
     post("/api/auth/register", {
       challengeId: begin.challengeId,
       username: "bob",
-      credential: credentialResponse("browser-cred"),
+      credential: credentialResponse("cred-id"),
     }),
   );
   assertEquals(res.status, 400);
@@ -214,7 +220,7 @@ Deno.test("POST /register: success -> host hook response", async () => {
     post("/api/auth/register", {
       challengeId: begin.challengeId,
       username: "alice",
-      credential: credentialResponse("browser-cred"),
+      credential: credentialResponse("cred-id"),
     }),
   );
   assertEquals(res.status, 201);
@@ -253,7 +259,7 @@ Deno.test("POST /register: case-mismatched username -> 400", async () => {
     post("/api/auth/register", {
       challengeId: begin.challengeId,
       username: "Alice",
-      credential: credentialResponse("browser-cred"),
+      credential: credentialResponse("cred-id"),
     }),
   );
   assertEquals(res.status, 400);
@@ -273,7 +279,7 @@ Deno.test("POST /register: surrounding whitespace still matches -> 201", async (
     post("/api/auth/register", {
       challengeId: begin.challengeId,
       username: "  alice  ",
-      credential: credentialResponse("browser-cred"),
+      credential: credentialResponse("cred-id"),
     }),
   );
   assertEquals(res.status, 201);
@@ -365,11 +371,18 @@ Deno.test("POST /add-passkey: success -> 201 with credentialId", async () => {
   const res = await handler(
     post("/api/auth/add-passkey", {
       challengeId: begin.challengeId,
-      credential: credentialResponse("browser-cred"),
+      credential: credentialResponse("cred-id"),
     }),
   );
   assertEquals(res.status, 201);
   assertEquals(await res.json(), { ok: true, credentialId: "cred-id" });
+  assertEquals(store.passkeys.get("cred-id"), {
+    userId: "u1",
+    credentialId: "cred-id",
+    publicKey: encodeBase64Url(new Uint8Array([1, 2, 3, 4])),
+    counter: 0,
+    transports: JSON.stringify(["internal", "hybrid"]),
+  });
 });
 
 Deno.test("POST /add-passkey: verification failure -> 401", async () => {
@@ -564,7 +577,7 @@ Deno.test("expectedOrigin override is forwarded to verification", async () => {
     post("/api/auth/register", {
       challengeId: begin.challengeId,
       username: "alice",
-      credential: credentialResponse("browser-cred"),
+      credential: credentialResponse("cred-id"),
     }),
   );
   assertEquals(
@@ -584,7 +597,7 @@ Deno.test("Origin header is used when no override is configured", async () => {
       {
         challengeId: begin.challengeId,
         username: "alice",
-        credential: credentialResponse("browser-cred"),
+        credential: credentialResponse("cred-id"),
       },
       { origin: "https://from-header.example" },
     ),
@@ -607,7 +620,7 @@ Deno.test("Falls back to the request URL origin when no header is present", asyn
     body: JSON.stringify({
       challengeId: begin.challengeId,
       username: "alice",
-      credential: credentialResponse("browser-cred"),
+      credential: credentialResponse("cred-id"),
     }),
   });
   await handler(req);
@@ -726,7 +739,7 @@ const REGISTER_FINISH: FinishEndpoint = {
   body: () => ({
     challengeId: "c1",
     username: "alice",
-    credential: credentialResponse("browser-cred"),
+    credential: credentialResponse("cred-id"),
   }),
   seed: async (store) => {
     await store.saveChallenge(
@@ -743,7 +756,7 @@ const ADD_PASSKEY_FINISH: FinishEndpoint = {
   verificationMessage: "Registration verification failed",
   body: () => ({
     challengeId: "c1",
-    credential: credentialResponse("browser-cred"),
+    credential: credentialResponse("cred-id"),
   }),
   seed: async (store) => {
     await store.saveChallenge(
@@ -976,20 +989,11 @@ for (const endpoint of FINISH_ENDPOINTS) {
 
 // --- Finish-phase ceremony failures ------------------------------------------
 
-class LookupRecordingStore extends MemoryStore {
-  readonly lookups: unknown[] = [];
-
-  override findPasskey(credentialId: string): StoredPasskey | null {
-    this.lookups.push(credentialId);
-    return super.findPasskey(credentialId);
-  }
-}
-
 const CREDENTIALS_WITHOUT_STRING_ID = [{}, { id: { $ne: null } }];
 
 for (const credential of CREDENTIALS_WITHOUT_STRING_ID) {
   Deno.test(`POST /authenticate: credential ${JSON.stringify(credential)} -> 401 without a lookup`, async () => {
-    const store = new LookupRecordingStore();
+    const store = new MemoryStore();
     await AUTHENTICATE_FINISH.seed(store);
     const { reports, onError } = recorder();
     const handler = build({ store, onError });
@@ -1000,7 +1004,7 @@ for (const credential of CREDENTIALS_WITHOUT_STRING_ID) {
       401,
       "Missing credential id",
     );
-    assertEquals(store.lookups, []);
+    assertEquals(store.findPasskeyCalls, []);
     assertCeremonyReport(reports, 401);
   });
 }
@@ -1441,3 +1445,237 @@ Deno.test("default reporter: the cause message is cut to 300 characters", async 
     WARNING_PREFIX + "x".repeat(300),
   );
 });
+
+// --- Credential ID checks ----------------------------------------------------
+
+const REGISTRATION_ENDPOINTS = [REGISTER_FINISH, ADD_PASSKEY_FINISH];
+
+const TAKEN_BODY = { error: "Credential already registered" };
+
+/** A row unlike anything the mocked registration would write. */
+function existingPasskey(userId: string): StoredPasskey {
+  return {
+    userId,
+    credentialId: "cred-id",
+    publicKey: "b3JpZ2luYWw",
+    counter: 3,
+    transports: null,
+  };
+}
+
+/** Seed `endpoint`'s challenge for user `u1` and record what reaches the host. */
+async function prepareRegistration(
+  endpoint: FinishEndpoint,
+  store: PasskeyStore,
+) {
+  await endpoint.seed(store);
+  const registered: VerifiedRegistration[] = [];
+  const { reports, onError } = recorder();
+  const handler = build({
+    store,
+    userId: "u1",
+    onError,
+    onRegistered: (verified) => {
+      registered.push(verified);
+      return Promise.resolve(Response.json({}, { status: 201 }));
+    },
+  });
+  const send = (clientId = "cred-id"): Promise<Response> =>
+    handler(
+      post(endpoint.path, {
+        ...endpoint.body(),
+        credential: credentialResponse(clientId),
+      }),
+    );
+  return { registered, reports, send };
+}
+
+const TAKEN_IDS = [
+  { endpoint: REGISTER_FINISH, owner: "victim", whose: "another user's" },
+  { endpoint: ADD_PASSKEY_FINISH, owner: "victim", whose: "another user's" },
+  { endpoint: ADD_PASSKEY_FINISH, owner: "u1", whose: "the signed-in user's" },
+];
+
+for (const { endpoint, owner, whose } of TAKEN_IDS) {
+  Deno.test(`POST /${endpoint.name}: ${whose} credential ID -> 409, row unchanged`, async () => {
+    const store = new MemoryStore();
+    store.passkeys.set("cred-id", existingPasskey(owner));
+    const { registered, reports, send } = await prepareRegistration(
+      endpoint,
+      store,
+    );
+
+    await assertJsonError(await send(), 409, TAKEN_BODY.error);
+
+    assertCeremonyReport(reports, 409);
+    assertEquals(registered, []);
+    assertEquals(store.createPasskeyCalls, []);
+    assertEquals(store.passkeys.get("cred-id"), existingPasskey(owner));
+    assertEquals(store.challenges.has("c1"), false);
+  });
+}
+
+Deno.test("POST /authenticate: the owner still signs in after a refused takeover", async () => {
+  const store = new MemoryStore();
+  store.passkeys.set("cred-id", existingPasskey("victim"));
+  store.saveChallenge(
+    "c1",
+    liveChallenge({ addPasskeyUserId: "attacker" }),
+  );
+  const signedIn: string[] = [];
+  const handler = build({
+    store,
+    userId: "attacker",
+    onAuthenticated: (userId) => {
+      signedIn.push(userId);
+      return Promise.resolve(Response.json({}));
+    },
+  });
+  await assertJsonError(
+    await handler(
+      post(ADD_PASSKEY_FINISH.path, ADD_PASSKEY_FINISH.body()),
+    ),
+    409,
+    TAKEN_BODY.error,
+  );
+
+  const begin = await (await handler(get("/api/auth/authenticate"))).json();
+  const response = await handler(
+    post(AUTHENTICATE_FINISH.path, {
+      challengeId: begin.challengeId,
+      credential: credentialResponse("cred-id"),
+    }),
+  );
+
+  assertEquals(response.status, 200);
+  await response.body?.cancel();
+  assertEquals(signedIn, ["victim"]);
+});
+
+for (const endpoint of REGISTRATION_ENDPOINTS) {
+  Deno.test(`POST /${endpoint.name}: 1024-byte credential ID -> 401 without a lookup`, async () => {
+    const store = new MemoryStore();
+    const { registered, reports, send } = await prepareRegistration(
+      endpoint,
+      store,
+    );
+    const credentialId = encodeBase64Url(new Uint8Array(1024).fill(7));
+    serverMock.registrationCredential.id = credentialId;
+
+    await assertJsonError(
+      await send(credentialId),
+      401,
+      "Credential ID too long",
+    );
+
+    assertCeremonyReport(reports, 401);
+    assertEquals(store.findPasskeyCalls, []);
+    assertEquals(store.createPasskeyCalls, []);
+    assertEquals(registered, []);
+    assertEquals(store.challenges.has("c1"), false);
+  });
+
+  Deno.test(`POST /${endpoint.name}: 1023-byte credential ID -> 201`, async () => {
+    const store = new MemoryStore();
+    const { send } = await prepareRegistration(endpoint, store);
+    const credentialId = encodeBase64Url(new Uint8Array(1023).fill(7));
+    serverMock.registrationCredential.id = credentialId;
+
+    const response = await send(credentialId);
+
+    assertEquals(response.status, 201);
+    await response.body?.cancel();
+  });
+
+  Deno.test(`POST /${endpoint.name}: lookup failure -> generic 500, nothing stored`, async () => {
+    const failure = new Error(FAULT_TEXT);
+    const store = failingStore("findPasskey", failure);
+    const { registered, reports, send } = await prepareRegistration(
+      endpoint,
+      store,
+    );
+
+    await assertInternalError(await send());
+
+    assertReportedOnce(reports, failure, endpoint.path);
+    assertEquals(registered, []);
+    assertEquals(store.createPasskeyCalls, []);
+  });
+
+  for (const owner of [null, "victim"]) {
+    const state = owner === null ? "unused" : "taken";
+    Deno.test(`POST /${endpoint.name}: client ID mismatch, verified ID ${state} -> 401`, async () => {
+      const store = new MemoryStore();
+      if (owner !== null) {
+        store.passkeys.set("cred-id", existingPasskey(owner));
+      }
+      const { registered, reports, send } = await prepareRegistration(
+        endpoint,
+        store,
+      );
+
+      await assertJsonError(
+        await send("other-id"),
+        401,
+        "Registration verification failed",
+      );
+
+      const error = assertCeremonyReport(reports, 401);
+      assertInstanceOf(error.cause, Error);
+      assertEquals(
+        error.cause.message,
+        "Credential ID does not match the authenticator data",
+      );
+      assertEquals(registered, []);
+      assertEquals(store.findPasskeyCalls, []);
+      assertEquals(store.createPasskeyCalls, []);
+      assertEquals(
+        [...store.passkeys.values()],
+        owner === null ? [] : [existingPasskey(owner)],
+      );
+      assertEquals(store.challenges.has("c1"), false);
+    });
+  }
+}
+
+// --- Add-passkey write race --------------------------------------------------
+
+Deno.test("POST /add-passkey: lost write race -> 409 without the store's text", async () => {
+  const failure = new Error("duplicate key value MARKER-9f3");
+  const store = new RacingStore(failure, () => existingPasskey("victim"));
+  const { reports, send } = await prepareRegistration(
+    ADD_PASSKEY_FINISH,
+    store,
+  );
+
+  const response = await send();
+
+  assertEquals(response.status, 409);
+  assertEquals(await response.text(), JSON.stringify(TAKEN_BODY));
+  assertStrictEquals(assertCeremonyReport(reports, 409).cause, failure);
+});
+
+const UNCONFIRMED_RACES = [
+  { name: "no row is found afterwards", laterLookup: () => null },
+  {
+    name: "the second lookup fails too",
+    laterLookup: (): never => {
+      throw new Error("lookup down");
+    },
+  },
+];
+
+for (const { name, laterLookup } of UNCONFIRMED_RACES) {
+  Deno.test(`POST /add-passkey: write error and ${name} -> generic 500`, async () => {
+    const failure = new Error("duplicate key value MARKER-9f3");
+    const store = new RacingStore(failure, laterLookup);
+    const { reports, send } = await prepareRegistration(
+      ADD_PASSKEY_FINISH,
+      store,
+    );
+
+    await assertInternalError(await send());
+
+    assertReportedOnce(reports, failure, ADD_PASSKEY_FINISH.path);
+  });
+}

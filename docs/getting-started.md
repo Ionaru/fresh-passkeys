@@ -69,8 +69,14 @@ passkeyAuth(app, {
 
   // Called after a verified registration. You create the account + session.
   onRegistered: async (verified, _state) => {
-    const userId = await createUser(verified.username);
-    await store.createPasskey({
+    // The user and the first passkey belong in one transaction. In memory, that
+    // means no `await` between this check and the writes below.
+    if ([...store.usernames.values()].includes(verified.username)) {
+      return Response.json({ error: "Username is taken" }, { status: 409 });
+    }
+    const userId = crypto.randomUUID();
+    // Throws on a known credential ID, so nothing else is written first.
+    store.createPasskey({
       userId,
       credentialId: verified.credentialId,
       publicKey: verified.publicKey,

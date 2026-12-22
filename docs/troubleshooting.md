@@ -15,6 +15,7 @@ What each ceremony endpoint returns, and what it means:
 | 401    | Any other verification failure: signature invalid, origin/rpId mismatch, counter didn't advance, add-passkey challenge not bound to the signed-in user |
 | 404    | Presented credential is unknown (no stored passkey with that id)                                                                                       |
 | 404    | No passkeys registered anywhere (on authenticate begin)                                                                                                |
+| 409    | Credential already registered, on registration or add-passkey finish                                                                                   |
 | 201    | Success: registration finish (your `onRegistered` status) / add-passkey finish                                                                         |
 | 500    | The store or a hook threw, on begin or finish: look at the server log                                                                                  |
 
@@ -23,11 +24,12 @@ Per endpoint:
 - **GET /register**: 400 username missing/rejected · 500 store or hook error.
 - **POST /register**: your `onRegistered` status on success · 400 bad body /
   missing field / username mismatch / rejection / invalid challenge · 401 any
-  other verification failure · 500 store or hook error.
+  other verification failure · 409 credential already registered · 500 store or
+  hook error.
 - **GET /add-passkey**: 401 not signed in · 500 store or hook error.
 - **POST /add-passkey**: 201 success · 401 not signed in / challenge not bound
   to the signed-in user / verification failure · 400 missing field / invalid
-  challenge · 500 store or hook error.
+  challenge · 409 credential already registered · 500 store or hook error.
 - **GET /authenticate**: 404 no passkeys registered · 500 other store error.
 - **POST /authenticate**: your `onAuthenticated` status on success · 404 unknown
   credential · 400 missing field / invalid challenge · 401 any other
@@ -140,6 +142,13 @@ validates the username in **both** phases and compares them exactly
 **Fix:** send the same username string for both client calls, and keep
 `validateUsername` deterministic: it must accept at finish whatever it accepted
 at begin.
+
+### Registration finish returns 409 "Credential already registered"
+
+**Cause:** the authenticator's credential is already registered for an account.
+This applies to both `register` and add-passkey.
+
+**Fix:** sign in with it, or remove the stored passkey first.
 
 ## Still stuck?
 

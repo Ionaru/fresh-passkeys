@@ -31,20 +31,25 @@ and ideally discarded). Called during every finish phase.
 ### Find a passkey
 
 Looks up a single stored credential by its credential identifier, returning
-nothing if none matches. Used during login and during add-passkey verification
-to recover the public key and counter needed to verify an assertion.
+nothing if none matches. Used during login to recover the public key and counter
+needed to verify an assertion, and by both registration finishes to refuse a
+duplicate. The comparison is exact (byte for byte, case-sensitive) and the read
+must be strongly consistent.
 
 ### List passkeys
 
 Returns every credential belonging to a given user. Used during the add-passkey
-begin phase to build the exclude list that prevents enrolling a duplicate
-credential.
+begin phase to build the exclude list, which asks the authenticator not to
+enroll a credential the user already has. It is only a hint; the finish phase
+refuses duplicates.
 
 ### Create a passkey
 
 Persists a newly verified credential. Called when an additional passkey is
 verified; the registration path persists through the host's registration hook
-instead, but supplies the same credential shape.
+instead, but supplies the same credential shape. It never overwrites an existing
+credential identifier: it fails instead. The plugin checks first, but two
+concurrent finishes can still race, so the store is the last line of defence.
 
 ### Set a counter
 

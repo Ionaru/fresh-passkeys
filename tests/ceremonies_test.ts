@@ -17,7 +17,12 @@ import {
   verifyRegistration,
 } from "../src/server/ceremonies.ts";
 import { CeremonyError } from "../src/server/errors.ts";
-import { failingStore, MemoryStore } from "./support/memory_store.ts";
+import type { StoredPasskey } from "../src/server/types.ts";
+import {
+  failingStore,
+  MemoryStore,
+  RacingStore,
+} from "./support/memory_store.ts";
 import { must } from "./support/must.ts";
 import { credentialResponse } from "./support/fixtures.ts";
 import { resetServerMock, serverMock } from "./mocks/simplewebauthn_server.ts";
@@ -95,7 +100,7 @@ Deno.test("verifyRegistration returns the verified credential on success", async
   const result = await verifyRegistration(
     options,
     "c1",
-    credentialResponse("browser-cred"),
+    credentialResponse("cred-id"),
     "https://example.com",
   );
 
@@ -127,7 +132,7 @@ Deno.test("verifyRegistration encodes absent transports as null", async () => {
   const result = await verifyRegistration(
     options,
     "c1",
-    credentialResponse("browser-cred"),
+    credentialResponse("cred-id"),
     "o",
   );
   assertEquals(result.transports, null);
@@ -355,7 +360,7 @@ Deno.test("verifyAddPasskey persists the new credential on success", async () =>
   const { credentialId } = await verifyAddPasskey(
     options,
     "c1",
-    credentialResponse("browser-cred"),
+    credentialResponse("cred-id"),
     "https://example.com",
     "u1",
   );
@@ -382,7 +387,7 @@ Deno.test("verifyAddPasskey stores null transports when none reported", async ()
   await verifyAddPasskey(
     options,
     "c1",
-    credentialResponse("browser-cred"),
+    credentialResponse("cred-id"),
     "o",
     "u1",
   );
@@ -595,11 +600,8 @@ Deno.test("finishAuthentication rejects a counter that fails to advance (replay)
 
 // --- Typed errors ------------------------------------------------------------
 
-/** Store one live challenge `c1` and one passkey `cred-id` owned by `u1`. */
-function seed(
-  store: CeremonyOptions["store"],
-  publicKey = encodeBase64Url(new Uint8Array([9, 9])),
-): void {
+/** Store one live challenge `c1` that every finish accepts from `u1`. */
+function saveLiveChallenge(store: CeremonyOptions["store"]): void {
   store.saveChallenge("c1", {
     challenge: "reg-challenge",
     expiresAt: Date.now() + 60000,
@@ -607,6 +609,14 @@ function seed(
     username: "alice",
     addPasskeyUserId: "u1",
   });
+}
+
+/** Store one live challenge `c1` and one passkey `cred-id` owned by `u1`. */
+function seed(
+  store: CeremonyOptions["store"],
+  publicKey = encodeBase64Url(new Uint8Array([9, 9])),
+): void {
+  saveLiveChallenge(store);
   store.createPasskey({
     userId: "u1",
     credentialId: "cred-id",
@@ -624,13 +634,24 @@ interface Finish {
 const REGISTRATION: Finish = {
   name: "verifyRegistration",
   run: (options, challengeId) =>
-    verifyRegistration(options, challengeId, credentialResponse("c"), "o"),
+    verifyRegistration(
+      options,
+      challengeId,
+      credentialResponse("cred-id"),
+      "o",
+    ),
 };
 
 const ADD_PASSKEY: Finish = {
   name: "verifyAddPasskey",
   run: (options, challengeId) =>
-    verifyAddPasskey(options, challengeId, credentialResponse("c"), "o", "u1"),
+    verifyAddPasskey(
+      options,
+      challengeId,
+      credentialResponse("cred-id"),
+      "o",
+      "u1",
+    ),
 };
 
 const AUTHENTICATION: Finish = {
@@ -749,6 +770,8 @@ const STORE_FAILURES = [
   { method: "takeChallenge", finish: REGISTRATION },
   { method: "takeChallenge", finish: ADD_PASSKEY },
   { method: "takeChallenge", finish: AUTHENTICATION },
+  { method: "findPasskey", finish: REGISTRATION },
+  { method: "findPasskey", finish: ADD_PASSKEY },
   { method: "findPasskey", finish: AUTHENTICATION },
   { method: "setCounter", finish: AUTHENTICATION },
   { method: "createPasskey", finish: ADD_PASSKEY },
@@ -792,3 +815,215 @@ Deno.test("beginAddPasskey: a missing username is a plain Error", async () => {
   );
   assertEquals(error instanceof CeremonyError, false);
 });
+
+// --- Credential ID checks ----------------------------------------------------
+
+/** A canonical base64url credential ID that decodes to `size` bytes. */
+function credentialIdOfSize(size: number): string {
+  return encodeBase64Url(new Uint8Array(size).fill(7));
+}
+
+const LONGEST_ID = credentialIdOfSize(1023);
+const OVERLONG_ID = credentialIdOfSize(1024);
+
+/** A row unlike anything the mocked registration would write. */
+function existingPasskey(userId: string, credentialId: string): StoredPasskey {
+  return {
+    userId,
+    credentialId,
+    publicKey: "b3JpZ2luYWw",
+    counter: 3,
+    transports: null,
+  };
+}
+
+interface RegistrationFinish {
+  name: string;
+  run: (
+    options: CeremonyOptions,
+    clientId: string,
+  ) => Promise<{ credentialId: string }>;
+}
+
+const REGISTRATION_FINISHES: RegistrationFinish[] = [
+  {
+    name: "verifyRegistration",
+    run: (options, clientId) =>
+      verifyRegistration(options, "c1", credentialResponse(clientId), "o"),
+  },
+  {
+    name: "verifyAddPasskey",
+    run: (options, clientId) =>
+      verifyAddPasskey(
+        options,
+        "c1",
+        credentialResponse(clientId),
+        "o",
+        "u1",
+      ),
+  },
+];
+
+interface Refusal {
+  name: string;
+  clientId: string;
+  verifiedId: string;
+  /** Who already has `verifiedId` stored, or null when it is unused. */
+  owner: string | null;
+  status: number;
+  message: string;
+  lookups: string[];
+}
+
+const TAKEN = {
+  clientId: "cred-id",
+  verifiedId: "cred-id",
+  status: 409,
+  message: "Credential already registered",
+  lookups: ["cred-id"],
+};
+
+const MISMATCH = {
+  verifiedId: "cred-id",
+  owner: null,
+  status: 401,
+  message: "Registration verification failed",
+  lookups: [],
+};
+
+const REFUSALS: Refusal[] = [
+  { ...TAKEN, name: "an ID stored for another user", owner: "victim" },
+  { ...TAKEN, name: "an ID already stored for the same user", owner: "u1" },
+  { ...MISMATCH, name: "another unused client ID", clientId: "other-id" },
+  {
+    ...MISMATCH,
+    name: "another client ID while the verified one is taken",
+    clientId: "other-id",
+    owner: "victim",
+  },
+  {
+    ...MISMATCH,
+    name: "a client ID differing only in case",
+    clientId: "CRED-ID",
+  },
+  {
+    ...MISMATCH,
+    name: "a padded spelling of the verified ID",
+    clientId: "cred-id=",
+  },
+  {
+    ...MISMATCH,
+    name: "another client ID beside an overlong verified ID",
+    clientId: "other-id",
+    verifiedId: OVERLONG_ID,
+  },
+  {
+    name: "a 1024-byte ID",
+    clientId: OVERLONG_ID,
+    verifiedId: OVERLONG_ID,
+    owner: null,
+    status: 401,
+    message: "Credential ID too long",
+    lookups: [],
+  },
+];
+
+for (const finish of REGISTRATION_FINISHES) {
+  for (const refusal of REFUSALS) {
+    Deno.test(`${finish.name} refuses ${refusal.name}`, async () => {
+      const { store, options } = setup();
+      const { clientId, verifiedId, owner } = refusal;
+      const rows = new Map(
+        owner === null
+          ? []
+          : [[verifiedId, existingPasskey(owner, verifiedId)]],
+      );
+      if (owner !== null) {
+        // Set directly, so that `createPasskeyCalls` records only the plugin.
+        store.passkeys.set(verifiedId, existingPasskey(owner, verifiedId));
+      }
+      saveLiveChallenge(store);
+      serverMock.registrationCredential.id = verifiedId;
+
+      const error = await assertRejects(
+        () => finish.run(options, clientId),
+        CeremonyError,
+        refusal.message,
+      );
+
+      assertEquals(error.message, refusal.message);
+      assertEquals(error.status, refusal.status);
+      if (clientId !== verifiedId) {
+        assertInstanceOf(error.cause, Error);
+        assertEquals(
+          error.cause.message,
+          "Credential ID does not match the authenticator data",
+        );
+      }
+      assertEquals(store.findPasskeyCalls, refusal.lookups);
+      assertEquals(store.createPasskeyCalls, []);
+      assertEquals(store.passkeys, rows);
+      assertEquals(store.challenges.has("c1"), false);
+    });
+  }
+
+  Deno.test(`${finish.name} accepts a 1023-byte ID`, async () => {
+    const { store, options } = setup();
+    saveLiveChallenge(store);
+    serverMock.registrationCredential.id = LONGEST_ID;
+
+    const { credentialId } = await finish.run(options, LONGEST_ID);
+
+    assertEquals(credentialId, LONGEST_ID);
+    assertEquals(store.findPasskeyCalls, [LONGEST_ID]);
+  });
+}
+
+// --- Add-passkey write race --------------------------------------------------
+
+/** Run an add-passkey finish for `cred-id` against a store that loses a race. */
+async function loseRace(store: RacingStore): Promise<unknown> {
+  resetServerMock();
+  saveLiveChallenge(store);
+  const error = await assertRejects(() =>
+    verifyAddPasskey(
+      { rpId: "example.com", rpName: "Example", store },
+      "c1",
+      credentialResponse("cred-id"),
+      "o",
+      "u1",
+    )
+  );
+  assertEquals(store.findPasskeyCalls, ["cred-id", "cred-id"]);
+  assertEquals(store.createPasskeyCalls.length, 1);
+  return error;
+}
+
+Deno.test("verifyAddPasskey reports a lost write race as already registered", async () => {
+  const failure = new Error("duplicate key value MARKER-9f3");
+  const error = await loseRace(
+    new RacingStore(failure, () => existingPasskey("victim", "cred-id")),
+  );
+  assertInstanceOf(error, CeremonyError);
+  assertEquals(error.message, "Credential already registered");
+  assertEquals(error.status, 409);
+  assertStrictEquals(error.cause, failure);
+});
+
+const UNCONFIRMED_RACES = [
+  { name: "no row is found afterwards", laterLookup: () => null },
+  {
+    name: "the second lookup fails too",
+    laterLookup: (): never => {
+      throw new Error("lookup down");
+    },
+  },
+];
+
+for (const { name, laterLookup } of UNCONFIRMED_RACES) {
+  Deno.test(`verifyAddPasskey rethrows the write error when ${name}`, async () => {
+    const failure = new Error("duplicate key value MARKER-9f3");
+    const error = await loseRace(new RacingStore(failure, laterLookup));
+    assertStrictEquals(error, failure);
+  });
+}

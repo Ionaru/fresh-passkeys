@@ -50,15 +50,20 @@ open: it does not require an existing session.
    required. The identifier must be a non-empty string, the username a string,
    and the credential an object. This is checked before the challenge is
    consumed.
-2. The username is validated again under the same policy, then compared against
-   the username captured during the begin phase. The comparison is exact after
-   trimming and is case-sensitive; a mismatch stops the ceremony.
+2. The username is validated again under the same policy, and a rejection stops
+   the ceremony.
 3. The stored challenge is retrieved and consumed (read-and-deleted). If it is
    missing, expired, or does not carry the provisional user identifier and
    username, the ceremony fails as an invalid challenge.
 4. The credential is verified against the stored challenge, the expected origin,
    and the relying-party identifier.
-5. On success the verified credential (the provisional user identifier, the
+5. The submitted credential identifier must be the one in the verified
+   authenticator data, at most 1023 bytes long, and not registered for any user.
+   A duplicate is refused with a conflict.
+6. The username is compared against the one captured during the begin phase. The
+   comparison is exact after trimming and is case-sensitive; a mismatch stops
+   the ceremony.
+7. On success the verified credential (the provisional user identifier, the
    username, the credential identifier, the public key, the starting counter,
    and the transports) is handed to the host's registration hook. The host
    creates the account, persists the credential, establishes a session, and
@@ -78,7 +83,8 @@ signed in. It is session-gated throughout.
    credential's account and display names.
 3. All credentials already registered to that user are read and placed on the
    exclude list, so the authenticator will not enroll a duplicate of a
-   credential the user already has.
+   credential the user already has. The list is only a hint to the
+   authenticator; the finish phase is what enforces uniqueness.
 4. Registration options are generated under the same policy as registration, but
    with the real user identifier.
 5. A challenge is persisted, tagged with the authenticated user identifier, and
@@ -98,9 +104,13 @@ signed in. It is session-gated throughout.
    signed-in user. This binds the challenge to the user who began it.
 4. The credential is verified against the stored challenge, the expected origin,
    and the relying-party identifier.
-5. On success the new credential is persisted directly through the storage port,
+5. The submitted credential identifier must be the one in the verified
+   authenticator data, at most 1023 bytes long, and not registered for any user.
+   A duplicate is refused with a conflict.
+6. On success the new credential is persisted directly through the storage port,
    and the credential identifier is returned. Because the account already
-   exists, no host hook is involved.
+   exists, no host hook is involved. If persisting fails and the identifier
+   turns out to be registered by then, this too is a conflict.
 
 ## Authentication
 

@@ -53,7 +53,9 @@ type VerifiedRegistration = {
 
 `pendingUserId` is **not** an account id: no account exists until your
 `onRegistered` commits one. Persist the credential with whatever real user id
-you mint (or reuse `pendingUserId` if that suits your model).
+you mint (or reuse `pendingUserId` if that suits your model). The plugin has
+already refused known credential IDs; still persist with a create that does not
+overwrite.
 
 ### Hook response contracts
 
@@ -120,9 +122,11 @@ ignored.
 
 By default, server faults are logged with `console.error`. A one-line
 `console.warn` is written only when verification failed with an underlying error
-(for example origin, RP ID, counter, or a malformed response) and for foreign
-add-passkey challenges. Other ceremony failures, including a signature that does
-not verify, are not logged and reach only a configured `onError`.
+(for example origin, RP ID, counter, or a malformed response), for foreign
+add-passkey challenges, and when an add-passkey write failed because the
+credential ID had just been registered (409, with the store's error). Other
+ceremony failures, including a signature that does not verify, are not logged
+and reach only a configured `onError`.
 
 A hook can throw Fresh's `HttpError` to choose a status: it passes through to
 Fresh and is not reported. Any other thrown error becomes a generic 500, so it

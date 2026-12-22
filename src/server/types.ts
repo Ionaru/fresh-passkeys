@@ -24,7 +24,11 @@ export type StoredPasskey = {
   transports: string | null;
 };
 
-/** Result of a verified registration; the host persists this atomically. */
+/**
+ * Result of a verified registration. The host persists the user and this
+ * credential atomically, with a create that never overwrites an existing
+ * credential ID (see `PasskeyStore.createPasskey`).
+ */
 export type VerifiedRegistration = {
   pendingUserId: string;
   username: string;
@@ -48,11 +52,25 @@ export interface PasskeyStore {
   takeChallenge(
     challengeId: string,
   ): Promise<ChallengeEntry | null> | ChallengeEntry | null;
+  /**
+   * Looks up a credential by its exact, case-sensitive ID, for login and to
+   * refuse a registration whose ID is already taken. Must see the latest
+   * writes: a stale read lets a duplicate through or fails a valid login.
+   */
   findPasskey(
     credentialId: string,
   ): Promise<StoredPasskey | null> | StoredPasskey | null;
-  /** Used to build `excludeCredentials` for the add-passkey ceremony. */
+  /**
+   * Used to build `excludeCredentials` for the add-passkey ceremony, which is
+   * only a hint to the authenticator.
+   */
   listPasskeys(userId: string): Promise<StoredPasskey[]> | StoredPasskey[];
+  /**
+   * Persists a new credential. Must throw, and never overwrite, when the
+   * credential ID already exists for any user: the client chooses the ID, so
+   * overwriting would replace another user's passkey. The plugin checks first,
+   * but only the store can decide between two concurrent registrations.
+   */
   createPasskey(passkey: StoredPasskey): Promise<void> | void;
   setCounter(credentialId: string, counter: number): Promise<void> | void;
   /** Whether any credential exists at all (drives the login "no passkeys" case). */

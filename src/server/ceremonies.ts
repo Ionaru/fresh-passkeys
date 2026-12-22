@@ -15,6 +15,9 @@ import type {
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
+/** WebAuthn caps a credential ID at 1023 bytes. */
+const MAX_CREDENTIAL_ID_BYTES = 1023;
+
 type AuthenticatorTransport = "usb" | "nfc" | "ble" | "internal" | "hybrid";
 
 /** Inputs shared by every ceremony, supplied by the plugin from its config. */
@@ -39,10 +42,16 @@ function parseTransports(
   }
 }
 
+function duplicateCredential(options?: ErrorOptions): CeremonyError {
+  return new CeremonyError("Credential already registered", 409, options);
+}
+
 /**
  * Verifies a registration response for both ceremonies that create a
- * credential. Whatever the library throws is kept as the `cause`, because its
- * text can describe the server's configuration.
+ * credential, and refuses a credential ID that is already registered to any
+ * user: the client chooses the ID, so storing it unchecked could replace
+ * someone else's passkey. Whatever the library throws is kept as the `cause`,
+ * because its text can describe the server's configuration.
  */
 async function verifyNewCredential(
   ceremonyOptions: CeremonyOptions,
@@ -70,8 +79,23 @@ async function verifyNewCredential(
   }
 
   const verifiedCredential = verification.registrationInfo.credential;
+  const credentialId = toBase64Url(verifiedCredential.id);
+  // The library compares the response's `id` with its `rawId` only, never with
+  // the ID inside the authenticator data, which is the one that gets stored.
+  if ((credential as { id?: unknown }).id !== credentialId) {
+    throw new CeremonyError("Registration verification failed", 401, {
+      cause: new Error("Credential ID does not match the authenticator data"),
+    });
+  }
+  if (decodeBase64Url(credentialId).length > MAX_CREDENTIAL_ID_BYTES) {
+    throw new CeremonyError("Credential ID too long", 401);
+  }
+  if (await ceremonyOptions.store.findPasskey(credentialId)) {
+    throw duplicateCredential();
+  }
+
   return {
-    credentialId: toBase64Url(verifiedCredential.id),
+    credentialId,
     publicKey: toBase64Url(verifiedCredential.publicKey),
     counter: verifiedCredential.counter,
     transports: verifiedCredential.transports
@@ -191,11 +215,32 @@ export async function verifyAddPasskey(
     entry.challenge,
     expectedOrigin,
   );
-  await ceremonyOptions.store.createPasskey({
-    userId: expectedUserId,
-    ...passkey,
-  });
+  try {
+    await ceremonyOptions.store.createPasskey({
+      userId: expectedUserId,
+      ...passkey,
+    });
+  } catch (error) {
+    // A concurrent registration may have stored the same ID after the check in
+    // `verifyNewCredential`. Then the store was right to refuse this one.
+    if (await isRegistered(ceremonyOptions.store, passkey.credentialId)) {
+      throw duplicateCredential({ cause: error });
+    }
+    throw error;
+  }
   return { credentialId: passkey.credentialId };
+}
+
+/** Lookup after a failed write; a second failure must not hide the first. */
+async function isRegistered(
+  store: PasskeyStore,
+  credentialId: string,
+): Promise<boolean> {
+  try {
+    return Boolean(await store.findPasskey(credentialId));
+  } catch {
+    return false;
+  }
 }
 
 export async function beginAuthentication(
