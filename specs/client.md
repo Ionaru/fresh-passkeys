@@ -51,9 +51,9 @@ only meaningful when a user is signed in.
 ## Errors
 
 When an endpoint responds with a failure, the client raises an error carrying
-the server's message when one is present and otherwise a fallback that includes
-the HTTP status, so the host can react to begin- and finish-phase failures
-uniformly. The plugin also re-exports the underlying library's typed WebAuthn
-error so the host can distinguish and handle authenticator-level failures (such
-as a user dismissing the prompt) without taking a direct dependency on that
-library.
+the server's message when one is present (one of a fixed set, or the username
+validator's text) and otherwise a fallback that includes the HTTP status, so the
+host can react to begin- and finish-phase failures uniformly. The plugin also
+re-exports the underlying library's typed WebAuthn error so the host can
+distinguish and handle authenticator-level failures (such as a user dismissing
+the prompt) without taking a direct dependency on that library.

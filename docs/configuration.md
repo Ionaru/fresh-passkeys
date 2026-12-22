@@ -68,12 +68,13 @@ Status codes and extra headers (e.g. `Set-Cookie`) are yours to set.
 
 ## Optional fields
 
-| Field              | Type                                   | Default                                                                                | Purpose                                                                                                                                                                  |
-| ------------------ | -------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `basePath`         | `string`                               | `/api/auth`                                                                            | Prefix under which all ceremony endpoints are mounted.                                                                                                                   |
-| `paths`            | `Partial<PasskeyPaths>`                | `{ register: "/register", addPasskey: "/add-passkey", authenticate: "/authenticate" }` | Override individual endpoint segments. Unspecified segments keep defaults; each is appended to `basePath`.                                                               |
-| `expectedOrigin`   | `(request: Request) => string`         | `request.headers.get("origin") ?? new URL(request.url).origin`                         | The origin credential verification must require. Override behind a reverse proxy or when the request's own origin isn't the one to enforce.                              |
-| `validateUsername` | `(username: string) => string \| null` | none                                                                                   | Username policy. Return `null` to accept, or an error message to reject (surfaced to the client as a 400). Runs on **both** the begin and finish phases of registration. |
+| Field              | Type                                                          | Default                                                                                | Purpose                                                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `basePath`         | `string`                                                      | `/api/auth`                                                                            | Prefix under which all ceremony endpoints are mounted.                                                                                                                   |
+| `paths`            | `Partial<PasskeyPaths>`                                       | `{ register: "/register", addPasskey: "/add-passkey", authenticate: "/authenticate" }` | Override individual endpoint segments. Unspecified segments keep defaults; each is appended to `basePath`.                                                               |
+| `expectedOrigin`   | `(request: Request) => string`                                | `request.headers.get("origin") ?? new URL(request.url).origin`                         | The origin credential verification must require. Override behind a reverse proxy or when the request's own origin isn't the one to enforce.                              |
+| `validateUsername` | `(username: string) => string \| null`                        | none                                                                                   | Username policy. Return `null` to accept, or an error message to reject (surfaced to the client as a 400). Runs on **both** the begin and finish phases of registration. |
+| `onError`          | `(error: unknown, request: Request) => void \| Promise<void>` | logs to the console                                                                    | Receives the error behind a failed request. See below.                                                                                                                   |
 
 ### `expectedOrigin`
 
@@ -100,6 +101,32 @@ validateUsername: (username) => {
 
 Because it runs in both phases, keep it pure and deterministic: a username that
 passes the begin phase must still pass at finish, or the ceremony fails.
+
+### `onError`
+
+The client only gets a fixed message. The reason reaches `onError`:
+
+```ts
+onError: (error, request) => {
+  console.error(request.method, new URL(request.url).pathname, error);
+},
+```
+
+It receives store and hook errors, and ceremony failures as an `Error` named
+`CeremonyError` with a `status` and, where there is one, the underlying error as
+`cause` (which can quote client input). Requests rejected for their input or a
+missing session are not reported. It is not awaited, and its own failures are
+ignored.
+
+By default, server faults are logged with `console.error`. A one-line
+`console.warn` is written only when verification failed with an underlying error
+(for example origin, RP ID, counter, or a malformed response) and for foreign
+add-passkey challenges. Other ceremony failures, including a signature that does
+not verify, are not logged and reach only a configured `onError`.
+
+A hook can throw Fresh's `HttpError` to choose a status: it passes through to
+Fresh and is not reported. Any other thrown error becomes a generic 500, so it
+no longer reaches your `app.onError`.
 
 ## Endpoint paths
 

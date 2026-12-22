@@ -9,29 +9,30 @@ What each ceremony endpoint returns, and what it means:
 
 | Status | Condition                                                                                                                                              |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 400    | Malformed JSON body, missing required field, username mismatch, or `validateUsername` rejection                                                        |
+| 400    | Malformed JSON body, missing or wrongly typed field, username mismatch, or `validateUsername` rejection                                                |
 | 400    | Challenge missing, expired, or malformed (the `"Invalid challenge"` branch)                                                                            |
 | 401    | Not signed in, on a session-gated endpoint (add-passkey)                                                                                               |
 | 401    | Any other verification failure: signature invalid, origin/rpId mismatch, counter didn't advance, add-passkey challenge not bound to the signed-in user |
 | 404    | Presented credential is unknown (no stored passkey with that id)                                                                                       |
 | 404    | No passkeys registered anywhere (on authenticate begin)                                                                                                |
 | 201    | Success: registration finish (your `onRegistered` status) / add-passkey finish                                                                         |
-| 500    | Unexpected failure during a _begin_ phase (e.g. the store threw)                                                                                       |
+| 500    | The store or a hook threw, on begin or finish: look at the server log                                                                                  |
 
 Per endpoint:
 
-- **GET /register**: 400 username missing/rejected · 500 store error.
+- **GET /register**: 400 username missing/rejected · 500 store or hook error.
 - **POST /register**: your `onRegistered` status on success · 400 bad body /
   missing field / username mismatch / rejection / invalid challenge · 401 any
-  other verification failure.
-- **GET /add-passkey**: 401 not signed in · 500 store error.
+  other verification failure · 500 store or hook error.
+- **GET /add-passkey**: 401 not signed in · 500 store or hook error.
 - **POST /add-passkey**: 201 success · 401 not signed in / challenge not bound
   to the signed-in user / verification failure · 400 missing field / invalid
-  challenge.
+  challenge · 500 store or hook error.
 - **GET /authenticate**: 404 no passkeys registered · 500 other store error.
 - **POST /authenticate**: your `onAuthenticated` status on success · 404 unknown
   credential · 400 missing field / invalid challenge · 401 any other
-  verification failure (including counter not advancing).
+  verification failure (including counter not advancing) · 500 store or hook
+  error.
 
 ## Symptom → cause → fix
 
@@ -84,7 +85,8 @@ agreeing. Confirm `onRegistered` actually persisted the first credential.
 **Cause:** the signature counter didn't advance past the stored value. The
 protocol requires it to strictly increase; a stalled counter can indicate a
 cloned authenticator. **This is replay protection working**: the rejection is
-correct.
+correct. By default the log line is
+`fresh-passkeys: 401 Auth verification failed: Response counter value ...`.
 
 **Fix:** if it happens legitimately (some authenticators always report 0),
 verify your store's `setCounter` actually persists and `findPasskey` returns the
@@ -141,8 +143,12 @@ at begin.
 
 ## Still stuck?
 
-- Check the response body: the plugin returns `{ "error": "<message>" }` with
-  the specific reason on every non-hook failure.
+- The response body `{ "error": "<message>" }` carries a fixed message. For the
+  reason, check the server log, or what your
+  [`onError`](./configuration.md#onerror) received.
+- A 401 "verification failed" without a log line from the default reporter means
+  the signature itself did not verify. `onError` receives every ceremony
+  failure.
 - Re-read the wiring order and hook contracts in
   [configuration.md](./configuration.md).
 - Verify your store against the checklist in

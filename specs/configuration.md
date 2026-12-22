@@ -93,6 +93,22 @@ nothing when the username is acceptable, or a message describing why it is not.
 The message is surfaced to the caller as a client error. The validator runs in
 both phases of registration.
 
+### Error reporter
+
+A function that receives the thrown value and the request whenever a ceremony
+fails or the store or a hook throws. It is not called for input the endpoint
+rejects itself (a malformed body, a missing or wrongly typed field, a rejected
+or mismatched username) or for a missing session. When omitted, server faults
+are logged in full. A one-line warning is written only when verification failed
+with an underlying error and for foreign add-passkey challenges. Other ceremony
+failures, including a signature that does not verify, are not logged and reach
+only a configured reporter.
+
+The reporter does not shape the response: a store or hook failure always gives a
+generic server error. The exception is Fresh's HTTP error, which passes through
+to Fresh unreported. The reporter is not awaited, and its own failures are
+ignored.
+
 ## Ownership implications
 
 The hooks are the only points where the plugin touches identity, and at each one

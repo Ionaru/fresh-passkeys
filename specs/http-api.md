@@ -12,6 +12,9 @@ exposes a pair: a GET that begins it and a POST that finishes it. Begin
 responses carry a challenge identifier and the options the browser needs; the
 matching finish request must echo that challenge identifier back.
 
+An error body the plugin produces carries either one of a fixed set of messages
+or the text the host's username validator returned.
+
 ## Registration
 
 ### GET `/register`
@@ -32,11 +35,14 @@ signed credential.
 - **Success.** The status and body are produced by the host's registered hook,
   which creates the account and session. See
   [Configuration](./configuration.md).
-- **Bad request: 400.** Malformed request body, a missing field, a username
-  rejected by the validator, a username that does not match the one from the
-  begin phase, or a challenge that is missing, expired, or malformed.
+- **Bad request: 400.** Malformed request body, a missing field, a `credential`
+  that is not an object, a challenge identifier or username that is not a
+  string, a username rejected by the validator, a username that does not match
+  the one from the begin phase, or a challenge that is missing, expired, or
+  malformed.
 - **Unauthorized: 401.** Any other verification failure (for example an invalid
   signature or an origin mismatch).
+- **Server error: 500.** The store or a hook failed.
 
 ## Add passkey
 
@@ -58,10 +64,12 @@ the signed credential.
 
 - **Success: 201.** Confirms the enrollment and returns the new credential
   identifier.
-- **Bad request: 400.** A missing field, or a challenge that is missing,
+- **Bad request: 400.** A missing field, a `credential` that is not an object, a
+  challenge identifier that is not a string, or a challenge that is missing,
   expired, or malformed.
 - **Unauthorized: 401.** No signed-in user, a challenge not bound to the
   signed-in user, or any other verification failure.
+- **Server error: 500.** The store or a hook failed.
 
 ## Authentication
 
@@ -81,22 +89,24 @@ Finishes the login. Takes the challenge identifier and the signed credential.
 
 - **Success.** The status and body are produced by the host's authenticated
   hook, which establishes the session. See [Configuration](./configuration.md).
-- **Bad request: 400.** A missing field, or a challenge that is missing,
+- **Bad request: 400.** A missing field, a `credential` that is not an object, a
+  challenge identifier that is not a string, or a challenge that is missing,
   expired, or malformed.
 - **Not found: 404.** The presented credential matches no stored credential.
 - **Unauthorized: 401.** Any other verification failure, including a signature
   counter that fails to advance.
+- **Server error: 500.** The store or a hook failed.
 
 ## Status-code summary
 
 The finish phases map outcomes to status codes consistently:
 
-| Condition                                                                    | Status |
-| ---------------------------------------------------------------------------- | ------ |
-| Malformed body, missing field, username mismatch, or username policy failure | 400    |
-| Challenge missing, expired, or malformed                                     | 400    |
-| Presented credential is unknown                                              | 404    |
-| No passkeys registered, on authentication begin                              | 404    |
-| Not signed in, on a session-gated endpoint                                   | 401    |
-| Any other verification failure                                               | 401    |
-| Unexpected failure during a begin phase                                      | 500    |
+| Condition                                                                                     | Status |
+| --------------------------------------------------------------------------------------------- | ------ |
+| Malformed body, missing or wrongly typed field, username mismatch, or username policy failure | 400    |
+| Challenge missing, expired, or malformed                                                      | 400    |
+| Presented credential is unknown                                                               | 404    |
+| No passkeys registered, on authentication begin                                               | 404    |
+| Not signed in, on a session-gated endpoint                                                    | 401    |
+| Any other verification failure                                                                | 401    |
+| Store or hook failure, or other unexpected failure, in any phase                              | 500    |

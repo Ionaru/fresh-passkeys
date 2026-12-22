@@ -87,4 +87,14 @@ export interface PasskeyConfig<State> extends PasskeyEndpointConfig {
     userId: string,
     state: State,
   ) => Promise<Response>;
+  /**
+   * Receives the error behind a failed ceremony, whose detail the client never
+   * sees: store and hook errors, and ceremony failures with the underlying
+   * error, if any, as `cause`. Not called for a request rejected for its input
+   * or missing session, nor for a Fresh `HttpError`, which passes through to
+   * Fresh. Not awaited, and its own failures are ignored. Defaults to logging
+   * server faults with `console.error`, and credentials the library refused
+   * with a one-line `console.warn`.
+   */
+  onError?: (error: unknown, request: Request) => void | Promise<void>;
 }

@@ -47,7 +47,9 @@ open: it does not require an existing session.
 ### Finish
 
 1. The submitted challenge identifier, username, and signed credential are all
-   required.
+   required. The identifier must be a non-empty string, the username a string,
+   and the credential an object. This is checked before the challenge is
+   consumed.
 2. The username is validated again under the same policy, then compared against
    the username captured during the begin phase. The comparison is exact after
    trimming and is case-sensitive; a mismatch stops the ceremony.
@@ -86,11 +88,14 @@ signed in. It is session-gated throughout.
 
 1. The current session's user identifier is required; an unauthenticated request
    is refused.
-2. The submitted challenge identifier and signed credential are required.
+2. The submitted challenge identifier and signed credential are required, as a
+   non-empty string and an object. This is checked before the challenge is
+   consumed.
 3. The stored challenge is retrieved and consumed. It must carry an add-passkey
-   user identifier that matches the authenticated user; otherwise the ceremony
-   fails as an invalid challenge. This binds the challenge to the user who began
-   it.
+   user identifier, otherwise the ceremony fails as an invalid challenge. That
+   identifier must match the authenticated user, otherwise the request is
+   refused as unauthorized because the challenge does not belong to the
+   signed-in user. This binds the challenge to the user who began it.
 4. The credential is verified against the stored challenge, the expected origin,
    and the relying-party identifier.
 5. On success the new credential is persisted directly through the storage port,
@@ -114,7 +119,9 @@ user need not type a username.
 
 ### Finish
 
-1. The submitted challenge identifier and signed credential are required.
+1. The submitted challenge identifier and signed credential are required, as a
+   non-empty string and an object. This is checked before the challenge is
+   consumed.
 2. The stored challenge is retrieved and consumed; a missing or expired
    challenge fails as invalid.
 3. The credential identifier is extracted from the signed result and used to

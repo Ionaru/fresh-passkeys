@@ -1,4 +1,10 @@
-import { assertEquals, assertRejects } from "@std/assert";
+import {
+  assertEquals,
+  assertInstanceOf,
+  assertRejects,
+  assertStrictEquals,
+  assertStringIncludes,
+} from "@std/assert";
 import { decodeBase64Url, encodeBase64Url } from "@std/encoding/base64url";
 
 import {
@@ -10,7 +16,8 @@ import {
   verifyAddPasskey,
   verifyRegistration,
 } from "../src/server/ceremonies.ts";
-import { MemoryStore } from "./support/memory_store.ts";
+import { CeremonyError } from "../src/server/errors.ts";
+import { failingStore, MemoryStore } from "./support/memory_store.ts";
 import { must } from "./support/must.ts";
 import { credentialResponse } from "./support/fixtures.ts";
 import { resetServerMock, serverMock } from "./mocks/simplewebauthn_server.ts";
@@ -195,11 +202,14 @@ Deno.test("verifyRegistration rejects a credential with no id (like the real lib
     pendingUserId: "pending-1",
     username: "alice",
   });
-  await assertRejects(
+  const error = await assertRejects(
     () => verifyRegistration(options, "c1", {}, "o"),
-    Error,
-    "Missing credential ID",
+    CeremonyError,
+    "Registration verification failed",
   );
+  assertEquals(error.status, 401);
+  assertInstanceOf(error.cause, Error);
+  assertEquals(error.cause.message, "Missing credential ID");
 });
 
 Deno.test("verifyRegistration rejects an expired challenge", async () => {
@@ -565,7 +575,7 @@ Deno.test("finishAuthentication rejects a counter that fails to advance (replay)
     expiresAt: Date.now() + 1000,
   });
 
-  await assertRejects(
+  const error = await assertRejects(
     () =>
       finishAuthentication(
         options,
@@ -573,9 +583,212 @@ Deno.test("finishAuthentication rejects a counter that fails to advance (replay)
         credentialResponse("cred-id"),
         "https://example.com",
       ),
-    Error,
-    "counter value",
+    CeremonyError,
+    "Auth verification failed",
   );
+  assertEquals(error.status, 401);
+  assertInstanceOf(error.cause, Error);
+  assertStringIncludes(error.cause.message, "counter value");
   // Counter was NOT advanced on a failed verification.
   assertEquals(store.setCounterCalls, []);
+});
+
+// --- Typed errors ------------------------------------------------------------
+
+/** Store one live challenge `c1` and one passkey `cred-id` owned by `u1`. */
+function seed(
+  store: CeremonyOptions["store"],
+  publicKey = encodeBase64Url(new Uint8Array([9, 9])),
+): void {
+  store.saveChallenge("c1", {
+    challenge: "reg-challenge",
+    expiresAt: Date.now() + 60000,
+    pendingUserId: "pending-1",
+    username: "alice",
+    addPasskeyUserId: "u1",
+  });
+  store.createPasskey({
+    userId: "u1",
+    credentialId: "cred-id",
+    publicKey,
+    counter: 0,
+    transports: null,
+  });
+}
+
+interface Finish {
+  name: string;
+  run: (options: CeremonyOptions, challengeId: string) => Promise<unknown>;
+}
+
+const REGISTRATION: Finish = {
+  name: "verifyRegistration",
+  run: (options, challengeId) =>
+    verifyRegistration(options, challengeId, credentialResponse("c"), "o"),
+};
+
+const ADD_PASSKEY: Finish = {
+  name: "verifyAddPasskey",
+  run: (options, challengeId) =>
+    verifyAddPasskey(options, challengeId, credentialResponse("c"), "o", "u1"),
+};
+
+const AUTHENTICATION: Finish = {
+  name: "finishAuthentication",
+  run: (options, challengeId) =>
+    finishAuthentication(
+      options,
+      challengeId,
+      credentialResponse("cred-id"),
+      "o",
+    ),
+};
+
+const VERIFICATIONS = [
+  { finish: REGISTRATION, message: "Registration verification failed" },
+  { finish: ADD_PASSKEY, message: "Registration verification failed" },
+  { finish: AUTHENTICATION, message: "Auth verification failed" },
+];
+
+interface Failure {
+  name: string;
+  message: string;
+  status: number;
+  run: (options: CeremonyOptions, store: MemoryStore) => Promise<unknown>;
+}
+
+const FAILURES: Failure[] = [
+  ...[REGISTRATION, ADD_PASSKEY, AUTHENTICATION].map((finish): Failure => ({
+    name: `${finish.name} with an unknown challenge`,
+    message: "Invalid challenge",
+    status: 400,
+    run: (options) => finish.run(options, "absent"),
+  })),
+  {
+    name: "verifyAddPasskey with another user's challenge",
+    message: "Challenge does not belong to the signed-in user",
+    status: 401,
+    run: (options, store) => {
+      seed(store);
+      return verifyAddPasskey(options, "c1", {}, "o", "u2");
+    },
+  },
+  {
+    name: "finishAuthentication without a credential id",
+    message: "Missing credential id",
+    status: 401,
+    run: (options, store) => {
+      seed(store);
+      return finishAuthentication(options, "c1", {}, "o");
+    },
+  },
+  {
+    name: "finishAuthentication with an unstored credential",
+    message: "Unknown credential",
+    status: 404,
+    run: (options, store) => {
+      seed(store);
+      return finishAuthentication(options, "c1", { id: "nope" }, "o");
+    },
+  },
+  {
+    name: "beginAuthentication with an empty store",
+    message: "No passkeys registered",
+    status: 404,
+    run: (options) => beginAuthentication(options),
+  },
+];
+
+for (const { name, message, status, run } of FAILURES) {
+  Deno.test(`${name} -> CeremonyError ${status}`, async () => {
+    const { store, options } = setup();
+    const error = await assertRejects(
+      () => run(options, store),
+      CeremonyError,
+      message,
+    );
+    assertEquals(error.message, message);
+    assertEquals(error.status, status);
+    assertEquals(error.name, "CeremonyError");
+  });
+}
+
+for (const { finish, message } of VERIFICATIONS) {
+  Deno.test(`${finish.name} wraps a library error as the cause`, async () => {
+    const { store, options } = setup();
+    seed(store);
+    serverMock.verifyThrows = "library detail";
+    const error = await assertRejects(
+      () => finish.run(options, "c1"),
+      CeremonyError,
+      message,
+    );
+    assertEquals(error.message, message);
+    assertEquals(error.status, 401);
+    assertInstanceOf(error.cause, Error);
+    assertEquals(error.cause.message, "library detail");
+  });
+
+  Deno.test(`${finish.name} gives an unverified result no cause`, async () => {
+    const { store, options } = setup();
+    seed(store);
+    serverMock.registrationVerified = false;
+    serverMock.authenticationVerified = false;
+    const error = await assertRejects(
+      () => finish.run(options, "c1"),
+      CeremonyError,
+      message,
+    );
+    assertEquals(error.message, message);
+    assertEquals(error.status, 401);
+    assertEquals(error.cause, undefined);
+  });
+}
+
+const STORE_FAILURES = [
+  { method: "takeChallenge", finish: REGISTRATION },
+  { method: "takeChallenge", finish: ADD_PASSKEY },
+  { method: "takeChallenge", finish: AUTHENTICATION },
+  { method: "findPasskey", finish: AUTHENTICATION },
+  { method: "setCounter", finish: AUTHENTICATION },
+  { method: "createPasskey", finish: ADD_PASSKEY },
+] as const;
+
+for (const { method, finish } of STORE_FAILURES) {
+  Deno.test(`${finish.name} passes a ${method} failure through unwrapped`, async () => {
+    const { options } = setup();
+    const failure = new Error("store down");
+    const store = failingStore(method, failure);
+    // `createPasskey` is the failing method in one row and also seeds the store.
+    if (method === "createPasskey") {
+      store.saveChallenge("c1", {
+        challenge: "reg-challenge",
+        expiresAt: Date.now() + 60000,
+        addPasskeyUserId: "u1",
+      });
+    } else {
+      seed(store);
+    }
+    const error = await assertRejects(
+      () => finish.run({ ...options, store }, "c1"),
+    );
+    assertStrictEquals(error, failure);
+  });
+}
+
+Deno.test("finishAuthentication: an undecodable public key is not a CeremonyError", async () => {
+  const { store, options } = setup();
+  seed(store, "!!!");
+  const error = await assertRejects(() => AUTHENTICATION.run(options, "c1"));
+  assertEquals(error instanceof CeremonyError, false);
+});
+
+Deno.test("beginAddPasskey: a missing username is a plain Error", async () => {
+  const { options } = setup();
+  const error = await assertRejects(
+    () => beginAddPasskey(options, "ghost"),
+    Error,
+    "User not found",
+  );
+  assertEquals(error instanceof CeremonyError, false);
 });

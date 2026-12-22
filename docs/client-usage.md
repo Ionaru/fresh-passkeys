@@ -74,13 +74,13 @@ export default function Passkeys({ signedIn }: { signedIn: boolean }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  async function run(action: () => Promise<string>) {
+  async function run(failure: string, action: () => Promise<string>) {
     setBusy(true);
     setMessage(null);
     try {
       setMessage(await action());
     } catch (caught) {
-      setMessage(describe(caught));
+      setMessage(describe(caught, failure));
     } finally {
       setBusy(false);
     }
@@ -99,7 +99,7 @@ export default function Passkeys({ signedIn }: { signedIn: boolean }) {
           <button
             disabled={busy}
             onClick={() =>
-              run(async () => {
+              run("Could not create the account", async () => {
                 const { userId } = await passkeys.register(username);
                 return `Registered as ${userId}`;
               })}
@@ -109,7 +109,7 @@ export default function Passkeys({ signedIn }: { signedIn: boolean }) {
           <button
             disabled={busy}
             onClick={() =>
-              run(async () => {
+              run("Could not sign in", async () => {
                 const { user } = await passkeys.login<User>();
                 return `Welcome back, ${user.username}`;
               })}
@@ -123,7 +123,7 @@ export default function Passkeys({ signedIn }: { signedIn: boolean }) {
         <button
           disabled={busy}
           onClick={() =>
-            run(async () => {
+            run("Could not add the passkey", async () => {
               const { credentialId } = await passkeys.addPasskey();
               return `Added passkey ${credentialId.slice(0, 8)}…`;
             })}
@@ -151,22 +151,25 @@ Two kinds of failure surface as thrown errors:
    back to a message that includes the HTTP status.
 
 ```ts
-function describe(caught: unknown): string {
+function describe(caught: unknown, fallback: string): string {
   if (caught instanceof WebAuthnError) {
     // e.g. the user closed the OS prompt
     return `Passkey prompt failed (${caught.code})`;
   }
-  if (caught instanceof Error) {
-    // server-side rejection: bad username, expired challenge, etc.
-    return caught.message;
+  if (
+    caught instanceof Error && caught.message === "No passkeys registered"
+  ) {
+    return "No passkeys yet, create an account first";
   }
-  return "Something went wrong";
+  return fallback;
 }
 ```
 
 You can treat begin- and finish-phase failures uniformly: both arrive as a
-thrown `Error` with the server's message. Map specific cases (expired challenge,
-"no passkeys registered", unauthorized add-passkey) using
+thrown `Error` with the server's message. That message comes from a fixed set
+(or is your `validateUsername` text) and does not explain why verification
+failed, so show your own text per operation. Map specific cases (expired
+challenge, "no passkeys registered", unauthorized add-passkey) using
 [troubleshooting.md](./troubleshooting.md#http-status-reference).
 
 ## <a id="add-a-passkey"></a>Add a passkey

@@ -44,6 +44,8 @@ export interface ServerMockState {
   authenticationVerified: boolean;
   /** Counter the assertion claims; enforced against the stored counter. */
   newCounter: number;
+  /** When set, both verify* functions reject with an Error of this message. */
+  verifyThrows: string | undefined;
   lastGenerateRegistrationArgs: Record<string, unknown> | undefined;
   lastGenerateAuthenticationArgs: Record<string, unknown> | undefined;
   lastVerifyRegistrationArgs: Record<string, unknown> | undefined;
@@ -64,6 +66,7 @@ function defaults(): ServerMockState {
     },
     authenticationVerified: true,
     newCounter: 5,
+    verifyThrows: undefined,
     lastGenerateRegistrationArgs: undefined,
     lastGenerateAuthenticationArgs: undefined,
     lastVerifyRegistrationArgs: undefined,
@@ -110,6 +113,12 @@ export function generateAuthenticationOptions(
   });
 }
 
+function throwIfConfigured(): void {
+  if (serverMock.verifyThrows !== undefined) {
+    throw new Error(serverMock.verifyThrows);
+  }
+}
+
 function credentialId(args: Record<string, unknown>): string {
   const response = args.response as { id?: unknown } | undefined;
   if (!response || typeof response.id !== "string" || response.id === "") {
@@ -118,27 +127,33 @@ function credentialId(args: Record<string, unknown>): string {
   return response.id;
 }
 
-export function verifyRegistrationResponse(
+// Async without await: a throw must reject, as in the real library.
+// deno-lint-ignore require-await
+export async function verifyRegistrationResponse(
   args: Record<string, unknown>,
 ): Promise<{
   verified: boolean;
   registrationInfo?: { credential: MockRegistrationCredential };
 }> {
   serverMock.lastVerifyRegistrationArgs = args;
+  throwIfConfigured();
   credentialId(args); // real lib rejects a credential with no id
   if (!serverMock.registrationVerified || !serverMock.registrationInfoPresent) {
-    return Promise.resolve({ verified: serverMock.registrationVerified });
+    return { verified: serverMock.registrationVerified };
   }
-  return Promise.resolve({
+  return {
     verified: true,
     registrationInfo: { credential: serverMock.registrationCredential },
-  });
+  };
 }
 
-export function verifyAuthenticationResponse(
+// Async without await: a throw must reject, as in the real library.
+// deno-lint-ignore require-await
+export async function verifyAuthenticationResponse(
   args: Record<string, unknown>,
 ): Promise<{ verified: boolean; authenticationInfo: { newCounter: number } }> {
   serverMock.lastVerifyAuthenticationArgs = args;
+  throwIfConfigured();
   credentialId(args);
   const stored = args.credential as { counter: number };
   const prev = stored.counter;
@@ -149,8 +164,8 @@ export function verifyAuthenticationResponse(
       `Response counter value ${next} was lower than expected ${prev}`,
     );
   }
-  return Promise.resolve({
+  return {
     verified: serverMock.authenticationVerified,
     authenticationInfo: { newCounter: next },
-  });
+  };
 }

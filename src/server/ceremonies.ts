@@ -6,7 +6,12 @@ import {
 } from "@simplewebauthn/server";
 import { decodeBase64Url, encodeBase64Url } from "@std/encoding/base64url";
 
-import type { PasskeyStore, VerifiedRegistration } from "./types.ts";
+import { CeremonyError, FOREIGN_CHALLENGE_MESSAGE } from "./errors.ts";
+import type {
+  PasskeyStore,
+  StoredPasskey,
+  VerifiedRegistration,
+} from "./types.ts";
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
@@ -32,6 +37,47 @@ function parseTransports(
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Verifies a registration response for both ceremonies that create a
+ * credential. Whatever the library throws is kept as the `cause`, because its
+ * text can describe the server's configuration.
+ */
+async function verifyNewCredential(
+  ceremonyOptions: CeremonyOptions,
+  credential: unknown,
+  expectedChallenge: string,
+  expectedOrigin: string,
+): Promise<Omit<StoredPasskey, "userId">> {
+  let verification: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
+  try {
+    verification = await verifyRegistrationResponse({
+      response: credential as Parameters<
+        typeof verifyRegistrationResponse
+      >[0]["response"],
+      expectedChallenge,
+      expectedOrigin,
+      expectedRPID: ceremonyOptions.rpId,
+    });
+  } catch (error) {
+    throw new CeremonyError("Registration verification failed", 401, {
+      cause: error,
+    });
+  }
+  if (!verification.verified || !verification.registrationInfo) {
+    throw new CeremonyError("Registration verification failed", 401);
+  }
+
+  const verifiedCredential = verification.registrationInfo.credential;
+  return {
+    credentialId: toBase64Url(verifiedCredential.id),
+    publicKey: toBase64Url(verifiedCredential.publicKey),
+    counter: verifiedCredential.counter,
+    transports: verifiedCredential.transports
+      ? JSON.stringify(verifiedCredential.transports)
+      : null,
+  };
 }
 
 export async function beginRegistration(
@@ -73,32 +119,19 @@ export async function verifyRegistration(
 ): Promise<VerifiedRegistration> {
   const entry = await ceremonyOptions.store.takeChallenge(challengeId);
   if (!entry?.pendingUserId || !entry.username) {
-    throw new Error("Invalid challenge");
+    throw new CeremonyError("Invalid challenge", 400);
   }
 
-  const verification = await verifyRegistrationResponse({
-    response: credential as Parameters<
-      typeof verifyRegistrationResponse
-    >[0]["response"],
-    expectedChallenge: entry.challenge,
+  const passkey = await verifyNewCredential(
+    ceremonyOptions,
+    credential,
+    entry.challenge,
     expectedOrigin,
-    expectedRPID: ceremonyOptions.rpId,
-  });
-
-  if (!verification.verified || !verification.registrationInfo) {
-    throw new Error("Registration verification failed");
-  }
-
-  const verifiedCredential = verification.registrationInfo.credential;
+  );
   return {
     pendingUserId: entry.pendingUserId,
     username: entry.username,
-    credentialId: toBase64Url(verifiedCredential.id),
-    publicKey: toBase64Url(verifiedCredential.publicKey),
-    counter: verifiedCredential.counter,
-    transports: verifiedCredential.transports
-      ? JSON.stringify(verifiedCredential.transports)
-      : null,
+    ...passkey,
   };
 }
 
@@ -146,44 +179,30 @@ export async function verifyAddPasskey(
 ): Promise<{ credentialId: string }> {
   const entry = await ceremonyOptions.store.takeChallenge(challengeId);
   if (!entry?.addPasskeyUserId) {
-    throw new Error("Invalid challenge");
+    throw new CeremonyError("Invalid challenge", 400);
   }
   if (entry.addPasskeyUserId !== expectedUserId) {
-    throw new Error("Challenge does not belong to the signed-in user");
+    throw new CeremonyError(FOREIGN_CHALLENGE_MESSAGE, 401);
   }
 
-  const verification = await verifyRegistrationResponse({
-    response: credential as Parameters<
-      typeof verifyRegistrationResponse
-    >[0]["response"],
-    expectedChallenge: entry.challenge,
+  const passkey = await verifyNewCredential(
+    ceremonyOptions,
+    credential,
+    entry.challenge,
     expectedOrigin,
-    expectedRPID: ceremonyOptions.rpId,
-  });
-
-  if (!verification.verified || !verification.registrationInfo) {
-    throw new Error("Registration verification failed");
-  }
-
-  const verifiedCredential = verification.registrationInfo.credential;
-  const credentialId = toBase64Url(verifiedCredential.id);
+  );
   await ceremonyOptions.store.createPasskey({
     userId: expectedUserId,
-    credentialId,
-    publicKey: toBase64Url(verifiedCredential.publicKey),
-    counter: verifiedCredential.counter,
-    transports: verifiedCredential.transports
-      ? JSON.stringify(verifiedCredential.transports)
-      : null,
+    ...passkey,
   });
-  return { credentialId };
+  return { credentialId: passkey.credentialId };
 }
 
 export async function beginAuthentication(
   ceremonyOptions: CeremonyOptions,
 ): Promise<{ challengeId: string; options: unknown }> {
   if (!(await ceremonyOptions.store.hasAnyPasskeys())) {
-    throw new Error("No passkeys registered");
+    throw new CeremonyError("No passkeys registered", 404);
   }
 
   const options = await generateAuthenticationOptions({
@@ -206,29 +225,40 @@ export async function finishAuthentication(
   expectedOrigin: string,
 ): Promise<{ userId: string }> {
   const entry = await ceremonyOptions.store.takeChallenge(challengeId);
-  if (!entry) throw new Error("Invalid challenge");
+  if (!entry) throw new CeremonyError("Invalid challenge", 400);
 
-  const credentialId = (credential as { id?: string }).id;
-  if (!credentialId) throw new Error("Missing credential id");
+  const credentialId = (credential as { id?: unknown }).id;
+  if (typeof credentialId !== "string" || !credentialId) {
+    throw new CeremonyError("Missing credential id", 401);
+  }
 
   const stored = await ceremonyOptions.store.findPasskey(credentialId);
-  if (!stored) throw new Error("Unknown credential");
+  if (!stored) throw new CeremonyError("Unknown credential", 404);
+  // Outside the `try` below: a corrupt stored key is a server fault, not a
+  // failed login.
+  const publicKey = decodeBase64Url(stored.publicKey);
 
-  const verification = await verifyAuthenticationResponse({
-    response: credential as Parameters<
-      typeof verifyAuthenticationResponse
-    >[0]["response"],
-    expectedChallenge: entry.challenge,
-    expectedOrigin,
-    expectedRPID: ceremonyOptions.rpId,
-    credential: {
-      id: stored.credentialId,
-      publicKey: decodeBase64Url(stored.publicKey),
-      counter: stored.counter,
-    },
-  });
-
-  if (!verification.verified) throw new Error("Auth verification failed");
+  let verification: Awaited<ReturnType<typeof verifyAuthenticationResponse>>;
+  try {
+    verification = await verifyAuthenticationResponse({
+      response: credential as Parameters<
+        typeof verifyAuthenticationResponse
+      >[0]["response"],
+      expectedChallenge: entry.challenge,
+      expectedOrigin,
+      expectedRPID: ceremonyOptions.rpId,
+      credential: {
+        id: stored.credentialId,
+        publicKey,
+        counter: stored.counter,
+      },
+    });
+  } catch (error) {
+    throw new CeremonyError("Auth verification failed", 401, { cause: error });
+  }
+  if (!verification.verified) {
+    throw new CeremonyError("Auth verification failed", 401);
+  }
 
   await ceremonyOptions.store.setCounter(
     stored.credentialId,
