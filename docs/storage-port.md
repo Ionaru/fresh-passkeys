@@ -75,6 +75,11 @@ helper (not part of the `PasskeyStore` interface) for your `onRegistered` to
 call. Use your own users table instead if you already have one, just make
 `findUsername` read from it.
 
+In the in-memory and Deno KV examples `saveUsername` does not check that the
+name is free. If usernames must be unique, check that first. In KV, do it in one
+`atomic()` that also writes the passkey: check `["user_by_name", username]` and
+the passkey key for `versionstamp: null`, then set all keys.
+
 ---
 
 ## Example 1: In-memory (development only)
@@ -259,8 +264,9 @@ const kv = await Deno.openKv();
 const store = new KvStore(kv);
 ```
 
-> Run with `--unstable-kv` on older Deno versions. `hasAnyPasskeys` lists at
-> most one key, so it stays cheap even with many credentials.
+> Run with `--unstable-kv`, or set `"unstable": ["kv"]` in `deno.json`.
+> `hasAnyPasskeys` lists at most one key, so it stays cheap even with many
+> credentials.
 
 ---
 

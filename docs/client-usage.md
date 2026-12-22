@@ -151,6 +151,13 @@ Two kinds of failure surface as thrown errors:
    back to a message that includes the HTTP status.
 
 ```ts
+// Server texts that do not tell the user what went wrong.
+const UNEXPLAINED = new Set([
+  "Registration verification failed",
+  "Auth verification failed",
+  "Internal server error",
+]);
+
 function describe(caught: unknown, fallback: string): string {
   if (caught instanceof WebAuthnError) {
     // e.g. the user closed the OS prompt
@@ -161,15 +168,20 @@ function describe(caught: unknown, fallback: string): string {
   ) {
     return "No passkeys yet, create an account first";
   }
+  // Your own texts, such as "Username is taken", are worth showing.
+  if (caught instanceof Error && !UNEXPLAINED.has(caught.message)) {
+    return caught.message;
+  }
   return fallback;
 }
 ```
 
 You can treat begin- and finish-phase failures uniformly: both arrive as a
-thrown `Error` with the server's message. That message comes from a fixed set
-(or is your `validateUsername` text) and does not explain why verification
-failed, so show your own text per operation. Map specific cases (expired
-challenge, "no passkeys registered", unauthorized add-passkey) using
+thrown `Error` with the server's message. That message is one of the plugin's
+fixed texts, your `validateUsername` text, or the `error` field of a response
+your own hook returned. The plugin's texts do not explain why verification
+failed, so show your own text for those. Map specific cases (expired challenge,
+"no passkeys registered", unauthorized add-passkey) using
 [troubleshooting.md](./troubleshooting.md#http-status-reference).
 
 ## <a id="add-a-passkey"></a>Add a passkey

@@ -58,10 +58,10 @@ await passkeys.addPasskey(); // add a passkey to the signed-in user
 
 Two separate exports keep server code out of client bundles:
 
-| Export                                          | Use from          | Provides                                                                                                  |
-| ----------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
-| `fresh-passkeys/server` (`./src/server/mod.ts`) | server            | `passkeyAuth`, `PasskeyConfig`, `PasskeyStore`, `ChallengeEntry`, `StoredPasskey`, `VerifiedRegistration` |
-| `fresh-passkeys/client` (`./src/client/mod.ts`) | islands / browser | `createPasskeyClient`, `PasskeyClient`, `PasskeyClientConfig`, `WebAuthnError`, `WebAuthnErrorCode`       |
+| Export                                                  | Use from          | Provides                                                                                                  |
+| ------------------------------------------------------- | ----------------- | --------------------------------------------------------------------------------------------------------- |
+| `@ionaru/fresh-passkeys/server` (`./src/server/mod.ts`) | server            | `passkeyAuth`, `PasskeyConfig`, `PasskeyStore`, `ChallengeEntry`, `StoredPasskey`, `VerifiedRegistration` |
+| `@ionaru/fresh-passkeys/client` (`./src/client/mod.ts`) | islands / browser | `createPasskeyClient`, `PasskeyClient`, `PasskeyClientConfig`, `WebAuthnError`, `WebAuthnErrorCode`       |
 
 ## Server
 
@@ -70,7 +70,7 @@ Register the ceremony endpoints on the Fresh app. Call **before**
 the hooks read:
 
 ```ts
-import { passkeyAuth } from "fresh-passkeys/server";
+import { passkeyAuth } from "@ionaru/fresh-passkeys/server";
 
 passkeyAuth(app, {
   rpId: "example.com",
@@ -100,7 +100,7 @@ requests match.
 ## Client
 
 ```ts
-import { createPasskeyClient } from "fresh-passkeys/client";
+import { createPasskeyClient } from "@ionaru/fresh-passkeys/client";
 
 const passkeys = createPasskeyClient(); // or { basePath, paths } to customize URLs
 

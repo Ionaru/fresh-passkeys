@@ -114,7 +114,8 @@ fails or the store or a hook throws. It is not called for input the endpoint
 rejects itself (a malformed body, a missing or wrongly typed field, a rejected
 or mismatched username) or for a missing session. When omitted, server faults
 are logged in full. A one-line warning is written only when verification failed
-with an underlying error and for foreign add-passkey challenges. Other ceremony
+with an underlying error, for foreign add-passkey challenges, and when an
+add-passkey write lost a race for the same credential identifier. Other ceremony
 failures, including a signature that does not verify, are not logged and reach
 only a configured reporter.
 

@@ -126,8 +126,8 @@ export interface PasskeyConfig<State> extends PasskeyEndpointConfig {
    * error, if any, as `cause`. Not called for a request rejected for its input
    * or missing session, nor for a Fresh `HttpError`, which passes through to
    * Fresh. Not awaited, and its own failures are ignored. Defaults to logging
-   * server faults with `console.error`, and credentials the library refused
-   * with a one-line `console.warn`.
+   * server faults with `console.error`, and verification failures that have an
+   * underlying error with a one-line `console.warn`.
    */
   onError?: (error: unknown, request: Request) => void | Promise<void>;
 }
