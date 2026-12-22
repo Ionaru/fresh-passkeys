@@ -25,9 +25,11 @@ WebAuthn only runs in a **secure context**:
 - **Development:** `http://localhost` is treated as secure, so `deno task dev`
   works without TLS.
 
-Your `rpId` must equal the **registrable domain** the app is served from
-(`example.com`, or `localhost` in dev), not a full URL, no scheme, no port. A
-mismatch makes every verification fail. See
+Your `rpId` is the **host name** the app is served from (`app.example.com`, or
+`localhost` in dev), not a full URL, no scheme, no port. Use a parent domain
+only if subdomains must share passkeys, and never change it on a live app. If
+production is not on `https://<rpId>`, also set
+[`expectedOrigin`](./configuration.md#expectedorigin). See
 [troubleshooting.md](./troubleshooting.md).
 
 ## 3. Server wiring
@@ -60,7 +62,7 @@ app.use(async (context) => {
 
 // 2. Passkey endpoints: mounted under /api/auth by default.
 passkeyAuth(app, {
-  rpId: "localhost", // your registrable domain in production
+  rpId: "localhost", // your app's host name in production
   rpName: "Example",
   store,
 

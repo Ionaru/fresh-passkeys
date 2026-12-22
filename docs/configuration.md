@@ -29,14 +29,14 @@ app.fsRoutes()               // 3. file-based routes
 
 ## Required fields
 
-| Field              | Type                                                                  | Purpose                                                                                                                                                                                               |
-| ------------------ | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `rpId`             | `string`                                                              | Relying-Party ID: the registrable domain that scopes credentials (`example.com`, `localhost` in dev). Must match the origin the browser reports, or verification fails. No scheme, no port.           |
-| `rpName`           | `string`                                                              | Human-readable service name shown in the OS/browser passkey dialog and stored in the authenticator.                                                                                                   |
-| `store`            | `PasskeyStore`                                                        | Storage port. The plugin persists challenges and credentials, and reads back the little user data it needs, only through this. See [storage-port.md](./storage-port.md).                              |
-| `getSessionUserId` | `(state: State) => string \| null`                                    | Returns the signed-in user's id, or `null` when nobody is signed in. Gates the add-passkey ceremony (both phases) and is read on authenticate finish.                                                 |
-| `onRegistered`     | `(verified: VerifiedRegistration, state: State) => Promise<Response>` | Runs after a registration is cryptographically verified. **You** create the account, persist the first credential, start the session, and return the HTTP `Response`. Body **must** include `userId`. |
-| `onAuthenticated`  | `(userId: string, state: State) => Promise<Response>`                 | Runs after a login is verified. **You** start the session and return the `Response`. Body **must** include `user`.                                                                                    |
+| Field              | Type                                                                  | Purpose                                                                                                                                                                                                                                        |
+| ------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `rpId`             | `string`                                                              | Relying-Party ID that scopes credentials: the host the app is served from (`app.example.com`, `localhost` in dev), or a registrable parent domain if subdomains must share passkeys. Bare lower-case host name. Never change it on a live app. |
+| `rpName`           | `string`                                                              | Human-readable service name shown in the OS/browser passkey dialog and stored in the authenticator.                                                                                                                                            |
+| `store`            | `PasskeyStore`                                                        | Storage port. The plugin persists challenges and credentials, and reads back the little user data it needs, only through this. See [storage-port.md](./storage-port.md).                                                                       |
+| `getSessionUserId` | `(state: State) => string \| null`                                    | Returns the signed-in user's id, or `null` when nobody is signed in. Gates the add-passkey ceremony (both phases) and is read on authenticate finish.                                                                                          |
+| `onRegistered`     | `(verified: VerifiedRegistration, state: State) => Promise<Response>` | Runs after a registration is cryptographically verified. **You** create the account, persist the first credential, start the session, and return the HTTP `Response`. Body **must** include `userId`.                                          |
+| `onAuthenticated`  | `(userId: string, state: State) => Promise<Response>`                 | Runs after a login is verified. **You** start the session and return the `Response`. Body **must** include `user`.                                                                                                                             |
 
 ### `VerifiedRegistration` (passed to `onRegistered`)
 
@@ -70,25 +70,45 @@ Status codes and extra headers (e.g. `Set-Cookie`) are yours to set.
 
 ## Optional fields
 
-| Field              | Type                                                          | Default                                                                                | Purpose                                                                                                                                                                  |
-| ------------------ | ------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `basePath`         | `string`                                                      | `/api/auth`                                                                            | Prefix under which all ceremony endpoints are mounted.                                                                                                                   |
-| `paths`            | `Partial<PasskeyPaths>`                                       | `{ register: "/register", addPasskey: "/add-passkey", authenticate: "/authenticate" }` | Override individual endpoint segments. Unspecified segments keep defaults; each is appended to `basePath`.                                                               |
-| `expectedOrigin`   | `(request: Request) => string`                                | `request.headers.get("origin") ?? new URL(request.url).origin`                         | The origin credential verification must require. Override behind a reverse proxy or when the request's own origin isn't the one to enforce.                              |
-| `validateUsername` | `(username: string) => string \| null`                        | none                                                                                   | Username policy. Return `null` to accept, or an error message to reject (surfaced to the client as a 400). Runs on **both** the begin and finish phases of registration. |
-| `onError`          | `(error: unknown, request: Request) => void \| Promise<void>` | logs to the console                                                                    | Receives the error behind a failed request. See below.                                                                                                                   |
+| Field              | Type                                                               | Default                                                                                | Purpose                                                                                                                                                                  |
+| ------------------ | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `basePath`         | `string`                                                           | `/api/auth`                                                                            | Prefix under which all ceremony endpoints are mounted.                                                                                                                   |
+| `paths`            | `Partial<PasskeyPaths>`                                            | `{ register: "/register", addPasskey: "/add-passkey", authenticate: "/authenticate" }` | Override individual endpoint segments. Unspecified segments keep defaults; each is appended to `basePath`.                                                               |
+| `expectedOrigin`   | `string \| string[] \| ((request: Request) => string \| string[])` | `https://<rpId>` (request-derived for `localhost` and `*.localhost`)                   | The origin, or origins, a ceremony may run on. See below.                                                                                                                |
+| `validateUsername` | `(username: string) => string \| null`                             | none                                                                                   | Username policy. Return `null` to accept, or an error message to reject (surfaced to the client as a 400). Runs on **both** the begin and finish phases of registration. |
+| `onError`          | `(error: unknown, request: Request) => void \| Promise<void>`      | logs to the console                                                                    | Receives the error behind a failed request. See below.                                                                                                                   |
 
 ### `expectedOrigin`
 
 WebAuthn verification checks the origin embedded in the signed credential
-against an expected value. By default the plugin derives it from the request
-(`Origin` header, then request URL). Behind a TLS-terminating proxy the
-in-process origin may be `http://internal:8000` while the browser saw
-`https://example.com`. Set `expectedOrigin` to return the public origin:
+against an expected value. By default that is `https://<rpId>`, whatever the
+request says. Only with an `rpId` of `localhost` or `*.localhost` is it taken
+from the request (`Origin` header, then request URL).
 
 ```ts
-expectedOrigin: () => "https://example.com",
+expectedOrigin: "https://app.example.com",
 ```
+
+```ts
+expectedOrigin: ["https://example.com", "https://app.example.com"],
+```
+
+You must set it when the app is served from a subdomain of `rpId`, from another
+domain (related origins), from a port other than 443, or over plain http on a
+host other than localhost. List every origin: wildcards are refused. Behind a
+proxy there is nothing to do when the public origin is `https://<rpId>`: what
+the proxy forwards no longer matters. For native apps, add their
+`android:apk-key-hash:...` origin to an array, next to your web origin.
+
+A function form, `(request) => string | string[]`, runs on every finish request.
+It must never read the `Origin`, `Host` or `X-Forwarded-*` headers, because the
+caller controls them. List several domains in an array instead.
+
+`passkeyAuth` throws a `TypeError` for an empty array, or for a string or array
+entry that is not a bare origin: a missing scheme, a trailing slash or path,
+upper case or an explicit default port in an `http(s)` origin. It also throws
+for an `rpId` that is not a bare lower-case host name. A function is not called
+at startup, and the origins are not checked against `rpId`.
 
 ### `validateUsername`
 

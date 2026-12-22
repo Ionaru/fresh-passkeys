@@ -57,7 +57,7 @@ async function verifyNewCredential(
   ceremonyOptions: CeremonyOptions,
   credential: unknown,
   expectedChallenge: string,
-  expectedOrigin: string,
+  expectedOrigin: string | string[],
 ): Promise<Omit<StoredPasskey, "userId">> {
   let verification: Awaited<ReturnType<typeof verifyRegistrationResponse>>;
   try {
@@ -139,7 +139,7 @@ export async function verifyRegistration(
   ceremonyOptions: CeremonyOptions,
   challengeId: string,
   credential: unknown,
-  expectedOrigin: string,
+  expectedOrigin: string | string[],
 ): Promise<VerifiedRegistration> {
   const entry = await ceremonyOptions.store.takeChallenge(challengeId);
   if (!entry?.pendingUserId || !entry.username) {
@@ -198,7 +198,7 @@ export async function verifyAddPasskey(
   ceremonyOptions: CeremonyOptions,
   challengeId: string,
   credential: unknown,
-  expectedOrigin: string,
+  expectedOrigin: string | string[],
   expectedUserId: string,
 ): Promise<{ credentialId: string }> {
   const entry = await ceremonyOptions.store.takeChallenge(challengeId);
@@ -267,7 +267,7 @@ export async function finishAuthentication(
   ceremonyOptions: CeremonyOptions,
   challengeId: string,
   credential: unknown,
-  expectedOrigin: string,
+  expectedOrigin: string | string[],
 ): Promise<{ userId: string }> {
   const entry = await ceremonyOptions.store.takeChallenge(challengeId);
   if (!entry) throw new CeremonyError("Invalid challenge", 400);

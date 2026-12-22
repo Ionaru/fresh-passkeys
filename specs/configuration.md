@@ -15,9 +15,12 @@ endpoints take priority.
 
 ### Relying-party identifier
 
-The domain that scopes the credentials, for example the site's registrable
-domain. It is supplied to every ceremony and must match the origin the browser
-reports, or verification fails.
+The domain that scopes the credentials: the host the application is served from,
+or a registrable parent domain of it. It must be a bare lower-case host name
+without a scheme, port, path or trailing dot, which is checked at startup. It is
+supplied to every ceremony. A new deployment uses the exact host unless
+subdomains must share passkeys. An existing deployment never changes it, because
+that orphans every registered passkey.
 
 ### Relying-party name
 
@@ -79,12 +82,23 @@ Each override is appended to the base path, so they compose: changing both the
 base path and a single segment is allowed. The same overrides must be given to
 the browser client so its requests target the same paths the server mounts.
 
-### Expected-origin override
+### Expected origin
 
-A function that, given the request, returns the origin that credential
-verification should require. When omitted, the plugin derives the expected
-origin from the request itself. An override is useful behind proxies or across
-multiple domains, where the request's own origin is not the one to enforce.
+The origin, or origins, that credential verification accepts. It may be given as
+a single origin, a list of origins, or a function that receives the finish
+request and returns either. When omitted, it is the secure origin of the
+relying-party identifier on the default port, and nothing in the request
+influences it. Only when the identifier is `localhost`, or ends in `.localhost`,
+is it taken from the request: its origin header, or else its URL.
+
+It must be set when the application is served from any other origin. A function
+must never derive it from the origin, host or forwarded headers, because the
+caller controls them. Several domains are listed instead.
+
+Startup is refused for an empty list, or for a fixed entry that is not a bare
+origin. Schemes used by native applications are accepted as they are. A function
+is not called at startup, and origins are not required to fall under the
+relying-party identifier.
 
 ### Username validator
 

@@ -86,11 +86,26 @@ export interface PasskeyStore {
  * (`context.state`) so the plugin never forces a context shape on the host.
  */
 export interface PasskeyConfig<State> extends PasskeyEndpointConfig {
+  /**
+   * Relying Party ID: the bare host name the passkeys are scoped to, such as
+   * `app.example.com`. Changing it orphans every registered passkey.
+   */
   rpId: string;
   rpName: string;
   store: PasskeyStore;
-  /** Override expected WebAuthn origin; defaults to the request origin. */
-  expectedOrigin?: (request: Request) => string;
+  /**
+   * The origin, or origins, a passkey ceremony may run on. Defaults to
+   * `https://<rpId>`, so set it when the app is served from a subdomain of
+   * `rpId` or from another port. With an `rpId` of `localhost` or
+   * `*.localhost` the default follows the request.
+   *
+   * A function must not read the `Origin`, `Host` or `X-Forwarded-*` headers:
+   * the caller controls them. List several origins in an array instead.
+   */
+  expectedOrigin?:
+    | string
+    | string[]
+    | ((request: Request) => string | string[]);
   /** Host-owned username policy; runs before registration begins. */
   validateUsername?: (username: string) => string | null;
   /** Identity hook: the current user id, or null when unauthenticated. */

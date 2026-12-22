@@ -133,7 +133,7 @@ Deno.test("verifyRegistration encodes absent transports as null", async () => {
     options,
     "c1",
     credentialResponse("cred-id"),
-    "o",
+    "https://example.com",
   );
   assertEquals(result.transports, null);
 });
@@ -142,7 +142,7 @@ Deno.test("verifyRegistration rejects a missing or untagged challenge", async ()
   const { store, options } = setup();
   // Missing entirely.
   await assertRejects(
-    () => verifyRegistration(options, "absent", {}, "o"),
+    () => verifyRegistration(options, "absent", {}, "https://example.com"),
     Error,
     "Invalid challenge",
   );
@@ -153,7 +153,7 @@ Deno.test("verifyRegistration rejects a missing or untagged challenge", async ()
     username: "alice",
   });
   await assertRejects(
-    () => verifyRegistration(options, "no-user", {}, "o"),
+    () => verifyRegistration(options, "no-user", {}, "https://example.com"),
     Error,
     "Invalid challenge",
   );
@@ -164,7 +164,7 @@ Deno.test("verifyRegistration rejects a missing or untagged challenge", async ()
     pendingUserId: "pending-1",
   });
   await assertRejects(
-    () => verifyRegistration(options, "no-name", {}, "o"),
+    () => verifyRegistration(options, "no-name", {}, "https://example.com"),
     Error,
     "Invalid challenge",
   );
@@ -183,7 +183,13 @@ Deno.test("verifyRegistration rejects when verification fails", async () => {
   serverMock.registrationVerified = false;
   seed();
   await assertRejects(
-    () => verifyRegistration(options, "c1", credentialResponse("c"), "o"),
+    () =>
+      verifyRegistration(
+        options,
+        "c1",
+        credentialResponse("c"),
+        "https://example.com",
+      ),
     Error,
     "Registration verification failed",
   );
@@ -193,7 +199,13 @@ Deno.test("verifyRegistration rejects when verification fails", async () => {
   serverMock.registrationInfoPresent = false;
   seed();
   await assertRejects(
-    () => verifyRegistration(options, "c1", credentialResponse("c"), "o"),
+    () =>
+      verifyRegistration(
+        options,
+        "c1",
+        credentialResponse("c"),
+        "https://example.com",
+      ),
     Error,
     "Registration verification failed",
   );
@@ -208,7 +220,7 @@ Deno.test("verifyRegistration rejects a credential with no id (like the real lib
     username: "alice",
   });
   const error = await assertRejects(
-    () => verifyRegistration(options, "c1", {}, "o"),
+    () => verifyRegistration(options, "c1", {}, "https://example.com"),
     CeremonyError,
     "Registration verification failed",
   );
@@ -229,7 +241,13 @@ Deno.test("verifyRegistration rejects an expired challenge", async () => {
     username: "alice",
   });
   await assertRejects(
-    () => verifyRegistration(options, "stale", credentialResponse("c"), "o"),
+    () =>
+      verifyRegistration(
+        options,
+        "stale",
+        credentialResponse("c"),
+        "https://example.com",
+      ),
     Error,
     "Invalid challenge",
   );
@@ -317,7 +335,7 @@ Deno.test("verifyAddPasskey rejects an untagged or foreign challenge", async () 
     expiresAt: Date.now() + 1000,
   });
   await assertRejects(
-    () => verifyAddPasskey(options, "c1", {}, "o", "u1"),
+    () => verifyAddPasskey(options, "c1", {}, "https://example.com", "u1"),
     Error,
     "Invalid challenge",
   );
@@ -328,7 +346,7 @@ Deno.test("verifyAddPasskey rejects an untagged or foreign challenge", async () 
     addPasskeyUserId: "someone-else",
   });
   await assertRejects(
-    () => verifyAddPasskey(options, "c2", {}, "o", "u1"),
+    () => verifyAddPasskey(options, "c2", {}, "https://example.com", "u1"),
     Error,
     "Challenge does not belong to the signed-in user",
   );
@@ -343,7 +361,14 @@ Deno.test("verifyAddPasskey rejects when verification fails", async () => {
     addPasskeyUserId: "u1",
   });
   await assertRejects(
-    () => verifyAddPasskey(options, "c1", credentialResponse("c"), "o", "u1"),
+    () =>
+      verifyAddPasskey(
+        options,
+        "c1",
+        credentialResponse("c"),
+        "https://example.com",
+        "u1",
+      ),
     Error,
     "Registration verification failed",
   );
@@ -388,7 +413,7 @@ Deno.test("verifyAddPasskey stores null transports when none reported", async ()
     options,
     "c1",
     credentialResponse("cred-id"),
-    "o",
+    "https://example.com",
     "u1",
   );
   assertEquals(must(store.passkeys.get("cred-id")).transports, null);
@@ -433,7 +458,13 @@ Deno.test("beginAuthentication persists an identity-free challenge", async () =>
 Deno.test("finishAuthentication rejects a missing challenge", async () => {
   const { options } = setup();
   await assertRejects(
-    () => finishAuthentication(options, "absent", { id: "x" }, "o"),
+    () =>
+      finishAuthentication(
+        options,
+        "absent",
+        { id: "x" },
+        "https://example.com",
+      ),
     Error,
     "Invalid challenge",
   );
@@ -446,7 +477,7 @@ Deno.test("finishAuthentication rejects a credential with no id", async () => {
     expiresAt: Date.now() + 1000,
   });
   await assertRejects(
-    () => finishAuthentication(options, "c1", {}, "o"),
+    () => finishAuthentication(options, "c1", {}, "https://example.com"),
     Error,
     "Missing credential id",
   );
@@ -459,7 +490,13 @@ Deno.test("finishAuthentication rejects an unknown credential", async () => {
     expiresAt: Date.now() + 1000,
   });
   await assertRejects(
-    () => finishAuthentication(options, "c1", { id: "nope" }, "o"),
+    () =>
+      finishAuthentication(
+        options,
+        "c1",
+        { id: "nope" },
+        "https://example.com",
+      ),
     Error,
     "Unknown credential",
   );
@@ -480,7 +517,13 @@ Deno.test("finishAuthentication rejects when verification fails", async () => {
     expiresAt: Date.now() + 1000,
   });
   await assertRejects(
-    () => finishAuthentication(options, "c1", { id: "cred-id" }, "o"),
+    () =>
+      finishAuthentication(
+        options,
+        "c1",
+        { id: "cred-id" },
+        "https://example.com",
+      ),
     Error,
     "Auth verification failed",
   );
@@ -555,7 +598,7 @@ Deno.test("finishAuthentication checks only the presented credential's counter",
     options,
     "c1",
     credentialResponse("b"),
-    "o",
+    "https://example.com",
   );
 
   assertEquals(result, { userId: "owner-b" });
@@ -638,7 +681,7 @@ const REGISTRATION: Finish = {
       options,
       challengeId,
       credentialResponse("cred-id"),
-      "o",
+      "https://example.com",
     ),
 };
 
@@ -649,7 +692,7 @@ const ADD_PASSKEY: Finish = {
       options,
       challengeId,
       credentialResponse("cred-id"),
-      "o",
+      "https://example.com",
       "u1",
     ),
 };
@@ -661,7 +704,7 @@ const AUTHENTICATION: Finish = {
       options,
       challengeId,
       credentialResponse("cred-id"),
-      "o",
+      "https://example.com",
     ),
 };
 
@@ -691,7 +734,7 @@ const FAILURES: Failure[] = [
     status: 401,
     run: (options, store) => {
       seed(store);
-      return verifyAddPasskey(options, "c1", {}, "o", "u2");
+      return verifyAddPasskey(options, "c1", {}, "https://example.com", "u2");
     },
   },
   {
@@ -700,7 +743,7 @@ const FAILURES: Failure[] = [
     status: 401,
     run: (options, store) => {
       seed(store);
-      return finishAuthentication(options, "c1", {}, "o");
+      return finishAuthentication(options, "c1", {}, "https://example.com");
     },
   },
   {
@@ -709,7 +752,12 @@ const FAILURES: Failure[] = [
     status: 404,
     run: (options, store) => {
       seed(store);
-      return finishAuthentication(options, "c1", { id: "nope" }, "o");
+      return finishAuthentication(
+        options,
+        "c1",
+        { id: "nope" },
+        "https://example.com",
+      );
     },
   },
   {
@@ -816,6 +864,64 @@ Deno.test("beginAddPasskey: a missing username is a plain Error", async () => {
   assertEquals(error instanceof CeremonyError, false);
 });
 
+// --- Origin lists ------------------------------------------------------------
+
+const ORIGIN_LIST = ["https://example.com", "https://app.example.com"];
+
+const ORIGIN_LIST_FINISHES = [
+  {
+    name: "verifyRegistration",
+    run: (options: CeremonyOptions) =>
+      verifyRegistration(
+        options,
+        "c1",
+        credentialResponse("cred-id"),
+        ORIGIN_LIST,
+      ),
+    libraryArgs: () => serverMock.lastVerifyRegistrationArgs,
+  },
+  {
+    name: "verifyAddPasskey",
+    run: (options: CeremonyOptions) =>
+      verifyAddPasskey(
+        options,
+        "c1",
+        credentialResponse("cred-id"),
+        ORIGIN_LIST,
+        "u1",
+      ),
+    libraryArgs: () => serverMock.lastVerifyRegistrationArgs,
+  },
+  {
+    name: "finishAuthentication",
+    run: (options: CeremonyOptions) =>
+      finishAuthentication(
+        options,
+        "c1",
+        credentialResponse("cred-id"),
+        ORIGIN_LIST,
+      ),
+    libraryArgs: () => serverMock.lastVerifyAuthenticationArgs,
+  },
+];
+
+for (const { name, run, libraryArgs } of ORIGIN_LIST_FINISHES) {
+  Deno.test(`${name} accepts any origin in a list`, async () => {
+    const { store, options } = setup();
+    // Authentication needs a stored passkey, a registration needs the ID free.
+    if (name === "finishAuthentication") {
+      seed(store);
+    } else {
+      saveLiveChallenge(store);
+    }
+    serverMock.responseOrigin = "https://app.example.com";
+
+    await run(options);
+
+    assertEquals(must(libraryArgs()).expectedOrigin, ORIGIN_LIST);
+  });
+}
+
 // --- Credential ID checks ----------------------------------------------------
 
 /** A canonical base64url credential ID that decodes to `size` bytes. */
@@ -849,7 +955,12 @@ const REGISTRATION_FINISHES: RegistrationFinish[] = [
   {
     name: "verifyRegistration",
     run: (options, clientId) =>
-      verifyRegistration(options, "c1", credentialResponse(clientId), "o"),
+      verifyRegistration(
+        options,
+        "c1",
+        credentialResponse(clientId),
+        "https://example.com",
+      ),
   },
   {
     name: "verifyAddPasskey",
@@ -858,7 +969,7 @@ const REGISTRATION_FINISHES: RegistrationFinish[] = [
         options,
         "c1",
         credentialResponse(clientId),
-        "o",
+        "https://example.com",
         "u1",
       ),
   },
@@ -990,7 +1101,7 @@ async function loseRace(store: RacingStore): Promise<unknown> {
       { rpId: "example.com", rpName: "Example", store },
       "c1",
       credentialResponse("cred-id"),
-      "o",
+      "https://example.com",
       "u1",
     )
   );

@@ -3,6 +3,7 @@ import {
   assertInstanceOf,
   assertStrictEquals,
   assertStringIncludes,
+  assertThrows,
 } from "@std/assert";
 import { encodeBase64Url } from "@std/encoding/base64url";
 import { stub } from "@std/testing/mock";
@@ -561,73 +562,6 @@ Deno.test("POST /authenticate: non-advancing counter -> 401 (replay)", async () 
   );
   assertEquals(res.status, 401);
   assertEquals(store.setCounterCalls, []);
-});
-
-// --- Origin resolution -------------------------------------------------------
-
-Deno.test("expectedOrigin override is forwarded to verification", async () => {
-  const store = new MemoryStore();
-  const handler = build({
-    store,
-    expectedOrigin: () => "https://proxy.example",
-  });
-  const begin = await (await handler(get("/api/auth/register?username=alice")))
-    .json();
-  await handler(
-    post("/api/auth/register", {
-      challengeId: begin.challengeId,
-      username: "alice",
-      credential: credentialResponse("cred-id"),
-    }),
-  );
-  assertEquals(
-    must(serverMock.lastVerifyRegistrationArgs).expectedOrigin,
-    "https://proxy.example",
-  );
-});
-
-Deno.test("Origin header is used when no override is configured", async () => {
-  const store = new MemoryStore();
-  const handler = build({ store });
-  const begin = await (await handler(get("/api/auth/register?username=alice")))
-    .json();
-  await handler(
-    post(
-      "/api/auth/register",
-      {
-        challengeId: begin.challengeId,
-        username: "alice",
-        credential: credentialResponse("cred-id"),
-      },
-      { origin: "https://from-header.example" },
-    ),
-  );
-  assertEquals(
-    must(serverMock.lastVerifyRegistrationArgs).expectedOrigin,
-    "https://from-header.example",
-  );
-});
-
-Deno.test("Falls back to the request URL origin when no header is present", async () => {
-  const store = new MemoryStore();
-  const handler = build({ store });
-  const begin = await (await handler(get("/api/auth/register?username=alice")))
-    .json();
-  // Build a POST with the Origin header explicitly stripped.
-  const req = new Request(`${URL_BASE}/api/auth/register`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      challengeId: begin.challengeId,
-      username: "alice",
-      credential: credentialResponse("cred-id"),
-    }),
-  });
-  await handler(req);
-  assertEquals(
-    must(serverMock.lastVerifyRegistrationArgs).expectedOrigin,
-    URL_BASE,
-  );
 });
 
 // --- Custom paths ------------------------------------------------------------
@@ -1677,5 +1611,349 @@ for (const { name, laterLookup } of UNCONFIRMED_RACES) {
     await assertInternalError(await send());
 
     assertReportedOnce(reports, failure, ADD_PASSKEY_FINISH.path);
+  });
+}
+
+// --- Origin resolution -------------------------------------------------------
+
+const RP_ORIGIN = "https://example.com";
+const OTHER_ORIGIN = "https://other.example.com";
+
+/** Every header and URL part a caller controls names another origin. */
+const OTHER_ORIGIN_URL = "http://other.example.com";
+const OTHER_ORIGIN_HEADERS = {
+  origin: OTHER_ORIGIN,
+  host: "other.example.com",
+};
+
+const ORIGIN_FINISHES = [
+  {
+    endpoint: REGISTER_FINISH,
+    successStatus: 201,
+    libraryArgs: () => serverMock.lastVerifyRegistrationArgs,
+  },
+  {
+    endpoint: ADD_PASSKEY_FINISH,
+    successStatus: 201,
+    libraryArgs: () => serverMock.lastVerifyRegistrationArgs,
+  },
+  {
+    endpoint: AUTHENTICATE_FINISH,
+    successStatus: 200,
+    libraryArgs: () => serverMock.lastVerifyAuthenticationArgs,
+  },
+];
+
+/** A finish request whose URL is under `urlOrigin`. */
+function finishFrom(
+  endpoint: FinishEndpoint,
+  urlOrigin: string,
+  headers: Record<string, string> = {},
+): Request {
+  return new Request(`${urlOrigin}${endpoint.path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...headers },
+    body: JSON.stringify(endpoint.body()),
+  });
+}
+
+async function assertStatus(response: Response, status: number): Promise<void> {
+  assertEquals(response.status, status);
+  await response.body?.cancel();
+}
+
+for (const { endpoint, successStatus, libraryArgs } of ORIGIN_FINISHES) {
+  Deno.test(`POST /${endpoint.name}: default origin is https://<rpId>, whatever the request says`, async () => {
+    const store = new MemoryStore();
+    await endpoint.seed(store);
+    const handler = build({ store, userId: "u1" });
+
+    const response = await handler(
+      finishFrom(endpoint, OTHER_ORIGIN_URL, OTHER_ORIGIN_HEADERS),
+    );
+
+    await assertStatus(response, successStatus);
+    assertStrictEquals(must(libraryArgs()).expectedOrigin, RP_ORIGIN);
+  });
+
+  Deno.test(`POST /${endpoint.name}: response from the request's own foreign origin -> 401, nothing changed`, async () => {
+    const store = new MemoryStore();
+    await endpoint.seed(store);
+    const rows = structuredClone([...store.passkeys.values()]);
+    const seedWrites = store.createPasskeyCalls.length;
+    const hookCalls: string[] = [];
+    const handler = build({
+      store,
+      userId: "u1",
+      onRegistered: () => {
+        hookCalls.push("onRegistered");
+        return Promise.resolve(Response.json({}, { status: 201 }));
+      },
+      onAuthenticated: () => {
+        hookCalls.push("onAuthenticated");
+        return Promise.resolve(Response.json({}));
+      },
+    });
+    serverMock.responseOrigin = OTHER_ORIGIN;
+
+    await assertJsonError(
+      await handler(
+        finishFrom(endpoint, OTHER_ORIGIN_URL, OTHER_ORIGIN_HEADERS),
+      ),
+      401,
+      endpoint.verificationMessage,
+    );
+
+    assertEquals(hookCalls, []);
+    assertEquals(store.createPasskeyCalls.length, seedWrites);
+    assertEquals(store.setCounterCalls, []);
+    assertEquals([...store.passkeys.values()], rows);
+  });
+
+  Deno.test(`POST /${endpoint.name}: an origin list allows a listed subdomain`, async () => {
+    const store = new MemoryStore();
+    await endpoint.seed(store);
+    const handler = build({
+      store,
+      userId: "u1",
+      expectedOrigin: [RP_ORIGIN, OTHER_ORIGIN],
+    });
+    serverMock.responseOrigin = OTHER_ORIGIN;
+
+    const response = await handler(finishFrom(endpoint, URL_BASE));
+
+    await assertStatus(response, successStatus);
+    assertEquals(must(libraryArgs()).expectedOrigin, [RP_ORIGIN, OTHER_ORIGIN]);
+  });
+
+  Deno.test(`POST /${endpoint.name}: a configured origin string is forwarded as is`, async () => {
+    const store = new MemoryStore();
+    await endpoint.seed(store);
+    const handler = build({
+      store,
+      userId: "u1",
+      expectedOrigin: "https://app.example.com",
+    });
+    serverMock.responseOrigin = "https://app.example.com";
+
+    const response = await handler(
+      finishFrom(endpoint, OTHER_ORIGIN_URL, OTHER_ORIGIN_HEADERS),
+    );
+
+    await assertStatus(response, successStatus);
+    assertStrictEquals(
+      must(libraryArgs()).expectedOrigin,
+      "https://app.example.com",
+    );
+  });
+
+  Deno.test(`POST /${endpoint.name}: an origin function gets the finish request and its list is forwarded`, async () => {
+    const store = new MemoryStore();
+    await endpoint.seed(store);
+    const requests: Request[] = [];
+    const handler = build({
+      store,
+      userId: "u1",
+      expectedOrigin: (request) => {
+        requests.push(request);
+        return ["https://a.example", "https://b.example"];
+      },
+    });
+    serverMock.responseOrigin = "https://b.example";
+
+    const response = await handler(finishFrom(endpoint, URL_BASE));
+
+    await assertStatus(response, successStatus);
+    assertEquals(must(libraryArgs()).expectedOrigin, [
+      "https://a.example",
+      "https://b.example",
+    ]);
+    assertEquals(requests.length, 1);
+    assertEquals(must(requests[0]).method, "POST");
+    assertEquals(must(requests[0]).url, `${URL_BASE}${endpoint.path}`);
+  });
+}
+
+Deno.test("an origin function is evaluated again for every finish request", async () => {
+  const store = new MemoryStore();
+  const handler = build({
+    store,
+    expectedOrigin: (request) => must(request.headers.get("x-tenant-origin")),
+  });
+
+  for (const origin of ["https://a.example", "https://b.example"]) {
+    await REGISTER_FINISH.seed(store);
+    store.passkeys.clear();
+    serverMock.responseOrigin = origin;
+
+    const response = await handler(
+      finishFrom(REGISTER_FINISH, URL_BASE, { "x-tenant-origin": origin }),
+    );
+
+    await assertStatus(response, 201);
+    assertEquals(
+      must(serverMock.lastVerifyRegistrationArgs).expectedOrigin,
+      origin,
+    );
+  }
+});
+
+const DEFAULT_ORIGINS = [
+  {
+    label: "localhost follows the Origin header",
+    rpId: "localhost",
+    urlOrigin: "http://localhost",
+    header: "http://localhost:5173",
+    expected: "http://localhost:5173",
+  },
+  {
+    label: "localhost without an Origin header follows the request URL",
+    rpId: "localhost",
+    urlOrigin: "http://localhost",
+    header: undefined,
+    expected: "http://localhost",
+  },
+  {
+    label: "app.localhost follows the Origin header",
+    rpId: "app.localhost",
+    urlOrigin: "http://app.localhost",
+    header: "http://app.localhost:5173",
+    expected: "http://app.localhost:5173",
+  },
+  {
+    label: "app.localhost without an Origin header follows the request URL",
+    rpId: "app.localhost",
+    urlOrigin: "http://app.localhost",
+    header: undefined,
+    expected: "http://app.localhost",
+  },
+  {
+    label: "notlocalhost ignores the Origin header",
+    rpId: "notlocalhost",
+    urlOrigin: "http://notlocalhost",
+    header: "http://notlocalhost:5173",
+    expected: "https://notlocalhost",
+  },
+  {
+    label: "notlocalhost ignores the request URL",
+    rpId: "notlocalhost",
+    urlOrigin: "http://localhost",
+    header: undefined,
+    expected: "https://notlocalhost",
+  },
+];
+
+for (const { endpoint, successStatus, libraryArgs } of ORIGIN_FINISHES) {
+  for (const { label, rpId, urlOrigin, header, expected } of DEFAULT_ORIGINS) {
+    Deno.test(`POST /${endpoint.name}: rpId ${label}`, async () => {
+      const store = new MemoryStore();
+      await endpoint.seed(store);
+      const handler = build({ store, userId: "u1", rpId });
+      serverMock.responseOrigin = expected;
+      const headers: Record<string, string> = header === undefined
+        ? {}
+        : { origin: header };
+
+      const response = await handler(finishFrom(endpoint, urlOrigin, headers));
+
+      await assertStatus(response, successStatus);
+      assertStrictEquals(must(libraryArgs()).expectedOrigin, expected);
+    });
+  }
+}
+
+// --- Startup configuration checks --------------------------------------------
+
+/** Mount the plugin on a fresh app, as a host does at startup. */
+function mount(
+  overrides: Partial<Pick<PasskeyConfig<State>, "rpId" | "expectedOrigin">>,
+): void {
+  passkeyAuth(new App<State>(), {
+    rpId: "example.com",
+    rpName: "Example",
+    store: new MemoryStore(),
+    getSessionUserId: (state) => state.userId,
+    onRegistered: () => Promise.resolve(new Response(null, { status: 201 })),
+    onAuthenticated: () => Promise.resolve(new Response()),
+    ...overrides,
+  });
+}
+
+const REFUSED_ORIGINS: Array<string | string[]> = [
+  "",
+  [],
+  "https://example.com/",
+  "https://example.com/login",
+  "example.com",
+  "https://EXAMPLE.com",
+  "https://example.com:443",
+  "example.com:8443",
+  "https://*.example.com",
+  ["https://example.com", "https://*.example.com"],
+  "localhost:8000",
+  "null",
+  ["https://example.com", ""],
+];
+
+for (const expectedOrigin of REFUSED_ORIGINS) {
+  Deno.test(`passkeyAuth refuses expectedOrigin ${JSON.stringify(expectedOrigin)}`, () => {
+    assertThrows(
+      () => mount({ expectedOrigin }),
+      TypeError,
+      "expectedOrigin",
+    );
+  });
+}
+
+const REFUSED_RP_IDS = [
+  "",
+  "https://example.com",
+  "example.com:8443",
+  "*.example.com",
+  "example.com:443",
+  "Example.com",
+  "example.com.",
+  "example.com/path",
+];
+
+for (const rpId of REFUSED_RP_IDS) {
+  Deno.test(`passkeyAuth refuses rpId ${JSON.stringify(rpId)}`, () => {
+    assertThrows(() => mount({ rpId }), TypeError, "rpId");
+  });
+}
+
+const ACCEPTED_ORIGINS: Array<string | string[]> = [
+  "https://example.com",
+  "https://example.com:8443",
+  "http://localhost:8000",
+  ["https://example.com", "https://app.example.com"],
+  ["https://example.com", "android:apk-key-hash:abc"],
+  "https://unrelated.example",
+];
+
+for (const expectedOrigin of ACCEPTED_ORIGINS) {
+  Deno.test(`passkeyAuth accepts expectedOrigin ${JSON.stringify(expectedOrigin)}`, () => {
+    mount({ expectedOrigin });
+  });
+}
+
+Deno.test("passkeyAuth does not call an origin function at startup", () => {
+  mount({
+    expectedOrigin: () => {
+      throw new Error("called at startup");
+    },
+  });
+});
+
+const ACCEPTED_RP_IDS = [
+  "example.com",
+  "localhost",
+  "app.localhost",
+  "xn--mnchen-3ya.de",
+];
+
+for (const rpId of ACCEPTED_RP_IDS) {
+  Deno.test(`passkeyAuth accepts rpId ${rpId}`, () => {
+    mount({ rpId });
   });
 }

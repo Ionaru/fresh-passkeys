@@ -40,19 +40,37 @@ Per endpoint:
 
 ### Register/login finish returns 401 "verification failed"
 
-**Cause:** the `rpId` doesn't match the origin the browser reports, or the
-expected origin is wrong (common behind a reverse proxy).
+**Cause:** most often the origin the browser reports is not the expected one.
+Since 1.1.0 `expectedOrigin` defaults to `https://<rpId>`, so an app on a
+subdomain of `rpId`, on another domain or port, or on plain http (other than
+localhost) must set it. The response body is fixed, so read the server log or
+your `onError`. The default log line shows both origins:
+
+```
+fresh-passkeys: 401 Auth verification failed: Unexpected authentication response origin "https://app.example.com", expected "https://example.com"
+```
 
 **Fix:**
 
-- `rpId` must be the bare **registrable domain**, `example.com`, not
-  `https://example.com`, not `example.com:8000`, not `www.example.com` if you
-  serve from the apex. In dev it's `localhost`.
-- Behind a TLS-terminating proxy, set `expectedOrigin` to the public origin:
+- Set `expectedOrigin` to the origin the browser reports, once you have checked
+  that it is yours:
   ```ts
-  expectedOrigin: () => "https://example.com",
+  expectedOrigin: "https://app.example.com",
   ```
-- A credential registered under one `rpId` cannot be used under another.
+- Never change `rpId` on a live deployment: every registered passkey is
+  orphaned, because a credential cannot be used under another `rpId`.
+- For a new deployment, `rpId` is the bare host name the app is served from, or
+  a parent domain if subdomains must share passkeys. In dev it's `localhost`.
+
+### `passkeyAuth` throws at startup
+
+**Cause:** a `TypeError` naming `rpId` or `expectedOrigin`. `rpId` must be a
+bare lower-case host name (`example.com`, not `https://example.com`,
+`example.com:8000` or `Example.com`). `expectedOrigin` must not be an empty
+array, and each string must be a bare origin (`https://example.com`, not
+`example.com`, `https://example.com/` or `https://example.com:443`).
+
+**Fix:** correct the value named in the message.
 
 ### The browser prompt never appears
 

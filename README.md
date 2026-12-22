@@ -36,6 +36,7 @@ import { passkeyAuth } from "@ionaru/fresh-passkeys/server";
 passkeyAuth(app, {
   rpId: "example.com",
   rpName: "Example",
+  expectedOrigin: "https://example.com",
   store, // your PasskeyStore; see docs/storage-port.md
   getSessionUserId: (state) => state.userId ?? null,
   onRegistered: (verified, state) => {/* persist user+passkey+session */},
@@ -74,6 +75,7 @@ import { passkeyAuth } from "fresh-passkeys/server";
 passkeyAuth(app, {
   rpId: "example.com",
   rpName: "Example",
+  expectedOrigin: "https://example.com",
   store, // your PasskeyStore implementation
   getSessionUserId: (state) => state.userId ?? null,
   onRegistered: async (verified, state) => {

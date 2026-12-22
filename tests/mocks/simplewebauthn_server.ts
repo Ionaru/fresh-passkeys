@@ -6,6 +6,7 @@
 // It models the real v13 contract on the axes the plugin depends on:
 //   - verify* reject a credential with no `id` (real lib throws "Missing
 //     credential ID"), so tests must feed a real-shaped credential;
+//   - verify* reject a response origin that `expectedOrigin` does not allow;
 //   - verifyAuthenticationResponse enforces the signature-counter rule, so a
 //     non-advancing counter throws like the real lib (replay protection);
 //   - generate*Options return a populated options object, not just a challenge.
@@ -44,6 +45,8 @@ export interface ServerMockState {
   authenticationVerified: boolean;
   /** Counter the assertion claims; enforced against the stored counter. */
   newCounter: number;
+  /** Origin the signed response claims; checked against `expectedOrigin`. */
+  responseOrigin: string;
   /** When set, both verify* functions reject with an Error of this message. */
   verifyThrows: string | undefined;
   lastGenerateRegistrationArgs: Record<string, unknown> | undefined;
@@ -66,6 +69,7 @@ function defaults(): ServerMockState {
     },
     authenticationVerified: true,
     newCounter: 5,
+    responseOrigin: "https://example.com",
     verifyThrows: undefined,
     lastGenerateRegistrationArgs: undefined,
     lastGenerateAuthenticationArgs: undefined,
@@ -127,6 +131,22 @@ function credentialId(args: Record<string, unknown>): string {
   return response.id;
 }
 
+/** The library's origin rule: an exact match of the string or a list entry. */
+function checkOrigin(
+  ceremony: "registration" | "authentication",
+  expected: unknown,
+): void {
+  const origin = serverMock.responseOrigin;
+  const prefix = `Unexpected ${ceremony} response origin "${origin}", expected`;
+  if (Array.isArray(expected)) {
+    if (!expected.includes(origin)) {
+      throw new Error(`${prefix} one of: ${expected.join(", ")}`);
+    }
+  } else if (origin !== expected) {
+    throw new Error(`${prefix} "${expected}"`);
+  }
+}
+
 // Async without await: a throw must reject, as in the real library.
 // deno-lint-ignore require-await
 export async function verifyRegistrationResponse(
@@ -138,6 +158,7 @@ export async function verifyRegistrationResponse(
   serverMock.lastVerifyRegistrationArgs = args;
   throwIfConfigured();
   credentialId(args); // real lib rejects a credential with no id
+  checkOrigin("registration", args.expectedOrigin);
   if (!serverMock.registrationVerified || !serverMock.registrationInfoPresent) {
     return { verified: serverMock.registrationVerified };
   }
@@ -155,6 +176,7 @@ export async function verifyAuthenticationResponse(
   serverMock.lastVerifyAuthenticationArgs = args;
   throwIfConfigured();
   credentialId(args);
+  checkOrigin("authentication", args.expectedOrigin);
   const stored = args.credential as { counter: number };
   const prev = stored.counter;
   const next = serverMock.newCounter;
